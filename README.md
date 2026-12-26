@@ -1,6 +1,6 @@
 # AEHD-NTVDM
 
-**English** | [Русский](README.ru.md)
+**English** | [Р СѓСЃСЃРєРёР№](README.ru.md)
 
 An unofficial fork of [Google Android Emulator Hypervisor Driver (AEHD)](https://github.com/google/android-emulator-hypervisor-driver) adapted for hardware acceleration of [NTVDMx64](https://github.com) on 64-bit Windows (**AMD** and **Intel** processors).
 
