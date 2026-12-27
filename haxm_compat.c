@@ -511,14 +511,14 @@ static void haxm_stats_report(struct kvm_vcpu *vcpu, struct haxm_vcpu_stats *st,
 	other = x[0] + x[HAX_EXIT_MMIO] + x[HAX_EXIT_REALMODE] + x[HAX_EXIT_UNKNOWN] +
 		x[HAX_EXIT_STATECHANGE] + x[HAX_EXIT_PAGEFAULT] + x[HAX_EXIT_DEBUG] +
 		x[13] + x[14] + x[15];
-	DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL,
+	DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_INFO_LEVEL,
 		   "aehd-haxm vm%llu/%d %llums: runs=%llu in_run=%llums | io=%llu mmio=%llu "
 		   "exc=%llu irqwin=%llu hlt=%llu paused=%llu other=%llu | getregs=%llu setregs=%llu\n",
 		   vcpu->kvm->vm_id, vcpu->vcpu_id, TICKS_MS(now.QuadPart - st->last_report),
 		   st->runs, TICKS_MS(st->run_ticks), x[HAX_EXIT_IO], x[HAX_EXIT_FAST_MMIO],
 		   x[HAX_EXIT_NMI], x[HAX_EXIT_INTERRUPT], x[HAX_EXIT_HLT], x[HAX_EXIT_PAUSED], other,
 		   st->get_regs, st->set_regs);
-	DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL,
+	DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_INFO_LEVEL,
 		   "aehd-haxm vm%llu/%d kvm: exits=%llu pf_fixed=%llu emul=%llu tlb_flush=%llu "
 		   "host_reload=%llu zapped=%lu | set_ram=%llu (%llums) slot_updates=%llu\n",
 		   vcpu->kvm->vm_id, vcpu->vcpu_id, STAT_DELTA(exits), STAT_DELTA(pf_fixed),
@@ -540,7 +540,7 @@ static void haxm_stats_report(struct kvm_vcpu *vcpu, struct haxm_vcpu_stats *st,
 
 		kvm_arch_vcpu_ioctl_get_regs(vcpu, &kr);
 		kvm_arch_vcpu_ioctl_get_sregs(vcpu, &ksr);
-		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL,
+		DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_INFO_LEVEL,
 			   "aehd-haxm vm%llu/%d guest: cs=%04x eip=%llx flags=%llx cr0=%llx | irq_inj=%llu "
 			   "kicks=%llu irq_pending=%d/%x req_win=%u ready=%u if_flag=%u\n",
 			   vcpu->kvm->vm_id, vcpu->vcpu_id, ksr.cs.selector, kr.rip, kr.rflags, ksr.cr0,
