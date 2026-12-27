@@ -346,6 +346,8 @@ struct x86_emulate_ctxt {
 	struct fetch_cache fetch;
 	struct read_cache io_read;
 	struct read_cache mem_read;
+	/* source elements of a batched REP OUTS (em_out) */
+	u8 pio_out_buf[1024];
 };
 
 /* Repeat String Operation Prefix */

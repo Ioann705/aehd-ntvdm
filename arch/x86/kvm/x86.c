@@ -2961,16 +2961,23 @@ emul_write:
 
 static int kernel_pio(struct kvm_vcpu *vcpu, void *pd)
 {
-	/* TODO: String I/O for in kernel device */
-	int r;
+	/* string I/O: all elements go to the same port, hence the same device */
+	u8 *p = pd;
+	unsigned int i;
+	int r = 0;
 
-	if (vcpu->arch.pio.in)
-		r = kvm_io_bus_read(vcpu, AEHD_PIO_BUS, vcpu->arch.pio.port,
-				    vcpu->arch.pio.size, pd);
-	else
-		r = kvm_io_bus_write(vcpu, AEHD_PIO_BUS,
-				     vcpu->arch.pio.port, vcpu->arch.pio.size,
-				     pd);
+	for (i = 0; i < vcpu->arch.pio.count; i++) {
+		if (vcpu->arch.pio.in)
+			r = kvm_io_bus_read(vcpu, AEHD_PIO_BUS, vcpu->arch.pio.port,
+					    vcpu->arch.pio.size, p);
+		else
+			r = kvm_io_bus_write(vcpu, AEHD_PIO_BUS,
+					     vcpu->arch.pio.port, vcpu->arch.pio.size,
+					     p);
+		if (r)
+			break;
+		p += vcpu->arch.pio.size;
+	}
 	return r;
 }
 

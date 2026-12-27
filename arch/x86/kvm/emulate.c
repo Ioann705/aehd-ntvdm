@@ -3878,10 +3878,54 @@ static int em_in(struct x86_emulate_ctxt *ctxt)
 	return X86EMUL_CONTINUE;
 }
 
+/*
+ * REP OUTS with DF=0: hand a whole run of source elements to the PIO
+ * handler instead of one element per emulation pass.  For user space PIO
+ * every pass is a full exit, so e.g. a 768-byte VGA palette upload used to
+ * cost 768 exits.  The run stays within one page and does not wrap the SI
+ * address; string_addr_inc() and the RCX update in x86_emulate_insn()
+ * advance by src.count.  Anything unusual falls back to one element.
+ * This mirrors the read-ahead pio_in_emulated() does for REP INS.
+ */
+static unsigned int outs_batch(struct x86_emulate_ctxt *ctxt)
+{
+	unsigned int size = ctxt->src.bytes;
+	size_t n = sizeof(ctxt->pio_out_buf) / size;
+	size_t count = address_mask(ctxt, reg_read(ctxt, VCPU_REGS_RCX));
+	ulong linear;
+
+	if (count < n)
+		n = count;
+	if (n <= 1)
+		return 1;
+	if (linearize(ctxt, ctxt->src.addr.mem, size, false, &linear) != X86EMUL_CONTINUE)
+		return 1;
+	n = (size_t)min_t(u64, n, (PAGE_SIZE - offset_in_page(linear)) / size);
+	if (ctxt->ad_bytes < 8)
+		n = (size_t)min_t(u64, n, (ad_mask(ctxt) - ctxt->src.addr.mem.ea) / size + 1);
+	if (n <= 1)
+		return 1;
+	if (segmented_read_std(ctxt, ctxt->src.addr.mem, ctxt->pio_out_buf,
+			       (unsigned)(n * size)) != X86EMUL_CONTINUE)
+		return 1;
+	return (unsigned int)n;
+}
+
 static int em_out(struct x86_emulate_ctxt *ctxt)
 {
+	const void *data = &ctxt->src.val;
+	unsigned int n = 1;
+
+	if ((ctxt->d & String) && ctxt->rep_prefix &&
+	    !(ctxt->eflags & X86_EFLAGS_DF)) {
+		n = outs_batch(ctxt);
+		if (n > 1)
+			data = ctxt->pio_out_buf;
+		ctxt->src.count = n;
+	}
+
 	ctxt->ops->pio_out_emulated(ctxt, ctxt->src.bytes, ctxt->dst.val,
-				    &ctxt->src.val, 1);
+				    data, n);
 	/* Disable writeback. */
 	ctxt->dst.type = OP_NONE;
 	return X86EMUL_CONTINUE;
