@@ -3930,6 +3930,44 @@ int kvm_fast_pio_out(struct kvm_vcpu *vcpu, int size, unsigned short port)
 	return ret;
 }
 
+/*
+ * Non-string IN without the instruction emulator (backport of Linux 4.11
+ * "kvm: x86: Add support to fast-path IN instructions"): the exit handler
+ * has already skipped the instruction, the data lands in RAX here or, after
+ * a trip to user space, in complete_fast_pio_in().  Emulating every IN cost
+ * a guest instruction fetch + decode per port read (DOS retrace polling).
+ */
+static int complete_fast_pio_in(struct kvm_vcpu *vcpu)
+{
+	size_t val;
+
+	/* For size less than 4 we merge, else we zero extend */
+	val = (vcpu->arch.pio.size < 4) ? kvm_register_read(vcpu, VCPU_REGS_RAX)
+					: 0;
+	/* pio.count == 1: copies the data user space delivered */
+	emulator_pio_in_emulated(&vcpu->arch.emulate_ctxt, vcpu->arch.pio.size,
+				 vcpu->arch.pio.port, &val, 1);
+	kvm_register_write(vcpu, VCPU_REGS_RAX, val);
+	return 1;
+}
+
+int kvm_fast_pio_in(struct kvm_vcpu *vcpu, int size, unsigned short port)
+{
+	size_t val;
+	int ret;
+
+	/* For size less than 4 we merge, else we zero extend */
+	val = (size < 4) ? kvm_register_read(vcpu, VCPU_REGS_RAX) : 0;
+	ret = emulator_pio_in_emulated(&vcpu->arch.emulate_ctxt, size, port,
+				       &val, 1);
+	if (ret) {
+		kvm_register_write(vcpu, VCPU_REGS_RAX, val);
+		return ret;
+	}
+	vcpu->arch.complete_userspace_io = complete_fast_pio_in;
+	return 0;
+}
+
 static DEFINE_PER_CPU(struct kvm_vcpu *, current_vcpu);
 
 void kvm_before_handle_nmi(struct kvm_vcpu *vcpu)
