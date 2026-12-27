@@ -459,6 +459,35 @@ static int haxm_set_regs(struct kvm_vcpu *vcpu, const struct vcpu_state_t *state
 /* Внешняя функция из arch/x86/kvm/svm.c и memory mapper из AEHD */
 extern void svm_set_haxm_excbmp(struct kvm_vcpu *vcpu, u32 bmp);
 
+/*
+ * RUN failures end NTVDM with a bare "HAXM cannot run CPU".  Say why, at
+ * error level (visible in DebugView with just "Capture Kernel"); these are
+ * fatal for the VM, so a small cap keeps a misbehaving guest from flooding.
+ */
+static void haxm_report_run_failure(struct kvm_vcpu *vcpu, const char *what, int r)
+{
+	static LONG reports;
+	struct kvm_run *krun = vcpu->run;
+	struct kvm_regs kr;
+	struct kvm_sregs ksr;
+
+	if (InterlockedIncrement(&reports) > 16)
+		return;
+	RtlZeroMemory(&kr, sizeof(kr));
+	RtlZeroMemory(&ksr, sizeof(ksr));
+	kvm_arch_vcpu_ioctl_get_regs(vcpu, &kr);
+	kvm_arch_vcpu_ioctl_get_sregs(vcpu, &ksr);
+	DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
+		   "aehd-haxm vm%llu/%d: %s (r=%d exit_reason=%u suberror=%u data=%llx,%llx) "
+		   "cs=%04x base=%llx rip=%llx ss=%04x rsp=%llx rflags=%llx cr0=%llx cr3=%llx "
+		   "cr4=%llx efer=%llx last_exc=%u/%x\n",
+		   vcpu->kvm->vm_id, vcpu->vcpu_id, what, r, krun->exit_reason,
+		   krun->internal.suberror, krun->internal.data[0], krun->internal.data[1],
+		   ksr.cs.selector, ksr.cs.base, kr.rip, ksr.ss.selector, kr.rsp, kr.rflags,
+		   ksr.cr0, ksr.cr3, ksr.cr4, ksr.efer,
+		   vcpu->arch.exception.nr, vcpu->arch.exception.error_code);
+}
+
 #define STAT_DELTA(f) (ks->f - st->kvm_base.f)
 #define TICKS_MS(t) ((u64)(t) * 1000 / (u64)freq.QuadPart)
 
@@ -780,6 +809,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 #ifndef RELEASE
 			DbgPrint("HAX_RUN ERR: r=%d\n", r);
 #endif
+			haxm_report_run_failure(vcpu, "RUN failed", r);
 			tun->_exit_status = HAX_EXIT_UNKNOWN;
 			return r;
 		}
@@ -801,6 +831,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 				DbgPrint("SHUTDOWN MSG: %s\n", msg);
 			}
 #endif
+			haxm_report_run_failure(vcpu, "guest shutdown (triple fault)", 0);
 			tun->_exit_status = HAX_EXIT_UNKNOWN;
 			return -EFAULT;
 		}
@@ -922,6 +953,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 				 vcpu->arch.cr0,
 				 vcpu->arch.regs[VCPU_REGS_RIP]);
 #endif
+			haxm_report_run_failure(vcpu, "unhandled exit", 0);
 			tun->_exit_status = HAX_EXIT_UNKNOWN;
 			break;
 
