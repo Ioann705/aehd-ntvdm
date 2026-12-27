@@ -528,8 +528,30 @@ static void haxm_stats_report(struct kvm_vcpu *vcpu, struct haxm_vcpu_stats *st,
 		   TICKS_MS(vs->set_ram_ticks - st->vm_base.set_ram_ticks),
 		   vs->slot_updates - st->vm_base.slot_updates);
 
+	{
+		/*
+		 * Where the guest is: a hang shows as the same CS:EIP every 5 s.
+		 * Called on the vCPU thread between two RUNs, so reading is safe.
+		 * No report at all while NTVDM runs means its CPU thread is blocked
+		 * in user mode.
+		 */
+		struct kvm_regs kr;
+		struct kvm_sregs ksr;
+
+		kvm_arch_vcpu_ioctl_get_regs(vcpu, &kr);
+		kvm_arch_vcpu_ioctl_get_sregs(vcpu, &ksr);
+		DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL,
+			   "aehd-haxm vm%llu/%d guest: cs=%04x eip=%llx flags=%llx cr0=%llx | irq_inj=%llu "
+			   "kicks=%llu irq_pending=%d/%x req_win=%u ready=%u if_flag=%u\n",
+			   vcpu->kvm->vm_id, vcpu->vcpu_id, ksr.cs.selector, kr.rip, kr.rflags, ksr.cr0,
+			   st->interrupts, st->kicks, vcpu->arch.interrupt.pending, vcpu->arch.interrupt.nr,
+			   vcpu->run->request_interrupt_window, vcpu->run->ready_for_interrupt_injection,
+			   vcpu->run->if_flag);
+	}
+
 	st->last_report = now.QuadPart;
 	st->runs = st->run_ticks = st->get_regs = st->set_regs = 0;
+	st->interrupts = st->kicks = 0;
 	RtlZeroMemory(st->exit, sizeof(st->exit));
 	st->kvm_base = *ks;
 	st->zapped_base = vcpu->kvm->stat.mmu_shadow_zapped;
@@ -725,6 +747,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		}
 #endif
 		irq.irq = vec;
+		ctx->stats.interrupts++;
 		return kvm_vcpu_ioctl_interrupt(vcpu, &irq);
 	}
 
@@ -766,6 +789,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		 */
 		vcpu->run->user_event_pending = 1;
 		smp_mb();
+		InterlockedIncrement64((LONG64 *)&ctx->stats.kicks);	/* worker thread */
 		kvm_vcpu_kick(vcpu);
 		return 0;
 	case HAX_VCPU_IOCTL_RUN: {

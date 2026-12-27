@@ -32,6 +32,8 @@ struct haxm_vcpu_stats {
 	u64 exit[HAXM_STATS_NR_EXIT];	/* by HAX exit status handed to user mode */
 	u64 get_regs;
 	u64 set_regs;
+	u64 interrupts;	/* HAX_VCPU_IOCTL_INTERRUPT */
+	u64 kicks;	/* HAX_VCPU_IOCTL_KICKOFF */
 	/* snapshots of the KVM/VM counters at the last report */
 	struct kvm_vcpu_stat kvm_base;
 	ulong zapped_base;
