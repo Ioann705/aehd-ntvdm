@@ -3701,6 +3701,89 @@ static bool kvm_vcpu_check_breakpoint(struct kvm_vcpu *vcpu, int *r)
 	return false;
 }
 
+/*
+ * HAXM compat (NTVDM): batch a whole REP STOS/MOVS whose destination is
+ * MMIO - in practice the EGA/VGA window while NTVDM traps it for planar
+ * modes - into one exit, as Intel HAXM's HAX_EXIT_STRING_MMIO does, instead
+ * of one exit per element. The instruction is retired here (RDI/RSI
+ * advanced, RCX = 0, RIP past it); user space replays the elements through
+ * its device model from the descriptor in kvm_run. Only without paging, so
+ * linear == physical. Returns false to fall back to normal emulation.
+ */
+static bool haxm_try_string_mmio(struct kvm_vcpu *vcpu, struct x86_emulate_ctxt *ctxt)
+{
+	struct kvm_run *run = vcpu->run;
+	u64 amask, vmask, cx, di, si = 0, dst, src = 0, span, lo, hi, gfn;
+	s64 delta;
+	int esz, step, movs;
+
+	if (!vcpu->arch.haxm_mode || !ctxt->rep_prefix || ctxt->opcode_len != 1)
+		return false;
+	switch (ctxt->b) {
+	case 0xaa: case 0xab: movs = 0; break;
+	case 0xa4: case 0xa5: movs = 1; break;
+	default: return false;
+	}
+	if (ctxt->mode == X86EMUL_MODE_PROT64 || kvm_read_cr0_bits(vcpu, X86_CR0_PG))
+		return false;
+	if (ctxt->ad_bytes != 2 && ctxt->ad_bytes != 4)
+		return false;
+	esz = (ctxt->b & 1) ? ctxt->op_bytes : 1;
+	if (esz != 1 && esz != 2 && esz != 4)
+		return false;
+	amask = (ctxt->ad_bytes == 2) ? 0xffffULL : 0xffffffffULL;
+	cx = kvm_register_read(vcpu, VCPU_REGS_RCX) & amask;
+	if (cx < 2)
+		return false;
+	step = (kvm_get_rflags(vcpu) & X86_EFLAGS_DF) ? -esz : esz;
+	span = (cx - 1) * (u64)esz;
+
+	/* destination: ES:DI, must not wrap DI, below 1 MB + HMA, no memslot */
+	di = kvm_register_read(vcpu, VCPU_REGS_RDI) & amask;
+	if (step > 0 ? di + span + esz > amask + 1 : span > di)
+		return false;
+	dst = get_segment_base(vcpu, VCPU_SREG_ES) + di;
+	lo = (step > 0) ? dst : dst - span;
+	hi = lo + span + esz;
+	if (hi > 0x110000ULL)
+		return false;
+	for (gfn = lo >> PAGE_SHIFT; gfn <= (hi - 1) >> PAGE_SHIFT; gfn++)
+		if (kvm_vcpu_gfn_to_memslot(vcpu, gfn))
+			return false;
+
+	if (movs) {
+		/* source: DS (or the override):SI, any guest memory */
+		si = kvm_register_read(vcpu, VCPU_REGS_RSI) & amask;
+		if (step > 0 ? si + span + esz > amask + 1 : span > si)
+			return false;
+		src = get_segment_base(vcpu, ctxt->seg_override) + si;
+	}
+
+	run->haxm_string_mmio.op = (u8)movs;
+	run->haxm_string_mmio.size = (u8)esz;
+	run->haxm_string_mmio.df = step < 0;
+	run->haxm_string_mmio.pad = 0;
+	run->haxm_string_mmio.count = (u32)cx;
+	run->haxm_string_mmio.dst_gpa = dst;
+	run->haxm_string_mmio.src_gpa = src;
+	vmask = (esz == 1) ? 0xffULL : (esz == 2) ? 0xffffULL : 0xffffffffULL;
+	run->haxm_string_mmio.value = movs ? 0 : (kvm_register_read(vcpu, VCPU_REGS_RAX) & vmask);
+
+	delta = (s64)cx * step;
+	kvm_register_write(vcpu, VCPU_REGS_RDI,
+			   (kvm_register_read(vcpu, VCPU_REGS_RDI) & ~amask) |
+			   ((u64)((s64)di + delta) & amask));
+	if (movs)
+		kvm_register_write(vcpu, VCPU_REGS_RSI,
+				   (kvm_register_read(vcpu, VCPU_REGS_RSI) & ~amask) |
+				   ((u64)((s64)si + delta) & amask));
+	kvm_register_write(vcpu, VCPU_REGS_RCX,
+			   kvm_register_read(vcpu, VCPU_REGS_RCX) & ~amask);
+	kvm_rip_write(vcpu, ctxt->_eip);
+	run->exit_reason = AEHD_EXIT_HAXM_STRING_MMIO;
+	return true;
+}
+
 int x86_emulate_instruction(struct kvm_vcpu *vcpu,
 			    size_t cr2,
 			    int emulation_type,
@@ -3751,6 +3834,9 @@ int x86_emulate_instruction(struct kvm_vcpu *vcpu,
 				return EMULATE_FAIL;
 			return handle_emulation_failure(vcpu);
 		}
+		if (!(emulation_type & (EMULTYPE_TRAP_UD | EMULTYPE_SKIP)) &&
+		    haxm_try_string_mmio(vcpu, ctxt))
+			return EMULATE_USER_EXIT;
 	}
 
 	if (emulation_type & EMULTYPE_SKIP) {
@@ -4889,8 +4975,20 @@ int kvm_arch_vcpu_ioctl_run(struct kvm_vcpu *vcpu, struct kvm_run *kvm_run)
 		r = cui(vcpu);
 		if (r <= 0)
 			goto out;
+		/*
+		 * HAXM mmio_done_exit: the instruction user space serviced is
+		 * now finished; hand the post-instruction state back instead of
+		 * entering the guest (NTVDM continues VRAM loops itself).
+		 */
+		if (vcpu->arch.haxm_mmio_done) {
+			vcpu->arch.haxm_mmio_done = false;
+			kvm_run->exit_reason = AEHD_EXIT_HAXM_MMIO_DONE;
+			r = 0;
+			goto out;
+		}
 	} else
 		WARN_ON(vcpu->arch.pio.count || vcpu->mmio_needed);
+	vcpu->arch.haxm_mmio_done = false;
 
 	r = vcpu_run(vcpu);
 

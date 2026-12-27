@@ -89,6 +89,10 @@ struct kvm_irqchip {
 #define AEHD_EXIT_IOAPIC_EOI       26
 /* HAXM compat: a host interrupt ended the run (HAX_EXIT_INTERRUPT) */
 #define AEHD_EXIT_HOST_INTR        27
+/* HAXM compat: the MMIO instruction user space serviced is finished */
+#define AEHD_EXIT_HAXM_MMIO_DONE   28
+/* HAXM compat: a REP STOS/MOVS into MMIO, retired in the kernel */
+#define AEHD_EXIT_HAXM_STRING_MMIO 29
 
 /* For AEHD_EXIT_INTERNAL_ERROR */
 /* Emulate instruction failed. */
@@ -197,6 +201,17 @@ struct kvm_run {
 		struct {
 			__u8 vector;
 		} eoi;
+		/* AEHD_EXIT_HAXM_STRING_MMIO (layout of HAXM's hax_string_mmio) */
+		struct {
+			__u8 op;		/* 0 STOS, 1 MOVS */
+			__u8 size;		/* element size 1/2/4 */
+			__u8 df;		/* 1: backward */
+			__u8 pad;
+			__u32 count;
+			__u64 dst_gpa;
+			__u64 src_gpa;		/* MOVS */
+			__u64 value;		/* STOS */
+		} haxm_string_mmio;
 		/* Fix the size of the union. */
 		char padding[256];
 	};

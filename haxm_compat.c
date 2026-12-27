@@ -81,7 +81,8 @@ static int haxm_top_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 
 		cap.winfo = HAX_CAP_EPT | HAX_CAP_FASTMMIO | HAX_CAP_UG |
 			    HAX_CAP_64BIT_RAMBLOCK | HAX_CAP_64BIT_SETRAM |
-			    HAX_CAP_TUNNEL_PAGE | HAX_CAP_RAM_FAULTISMMIO;
+			    HAX_CAP_TUNNEL_PAGE | HAX_CAP_RAM_FAULTISMMIO |
+			    HAX_CAP_MMIO_DONE_EXIT;
 
 		cap.mem_quota = 0; /* Без жесткого лимита памяти */
 		return aehdUpdateReturnBuffer(pIrp, 0, &cap, sizeof(cap));
@@ -452,6 +453,10 @@ static int haxm_set_regs(struct kvm_vcpu *vcpu, const struct vcpu_state_t *state
 #define HAX_EXIT_PAGEFAULT      10
 #define HAX_EXIT_DEBUG          11
 #define HAX_EXIT_NMI            12
+#define HAX_EXIT_COALESCED_MMIO 13
+#define HAX_EXIT_STRING_MMIO    14
+#define HAX_EXIT_TIMER          15
+#define HAX_EXIT_MMIO_DONE      16
 
 #define VMX_EXIT_INT_EXCEPTION_NMI 0
 #define HAX_EXCEPTION_TYPE         3
@@ -510,13 +515,15 @@ static void haxm_stats_report(struct kvm_vcpu *vcpu, struct haxm_vcpu_stats *st,
 
 	other = x[0] + x[HAX_EXIT_MMIO] + x[HAX_EXIT_REALMODE] + x[HAX_EXIT_UNKNOWN] +
 		x[HAX_EXIT_STATECHANGE] + x[HAX_EXIT_PAGEFAULT] + x[HAX_EXIT_DEBUG] +
-		x[13] + x[14] + x[15];
+		x[HAX_EXIT_COALESCED_MMIO] + x[HAX_EXIT_TIMER];
 	DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_INFO_LEVEL,
 		   "aehd-haxm vm%llu/%d %llums: runs=%llu in_run=%llums | io=%llu mmio=%llu "
-		   "exc=%llu irqwin=%llu hlt=%llu paused=%llu other=%llu | getregs=%llu setregs=%llu\n",
+		   "exc=%llu intr=%llu hlt=%llu paused=%llu strmmio=%llu mmiodone=%llu other=%llu | "
+		   "getregs=%llu setregs=%llu\n",
 		   vcpu->kvm->vm_id, vcpu->vcpu_id, TICKS_MS(now.QuadPart - st->last_report),
 		   st->runs, TICKS_MS(st->run_ticks), x[HAX_EXIT_IO], x[HAX_EXIT_FAST_MMIO],
-		   x[HAX_EXIT_NMI], x[HAX_EXIT_INTERRUPT], x[HAX_EXIT_HLT], x[HAX_EXIT_PAUSED], other,
+		   x[HAX_EXIT_NMI], x[HAX_EXIT_INTERRUPT], x[HAX_EXIT_HLT], x[HAX_EXIT_PAUSED],
+		   x[HAX_EXIT_STRING_MMIO], x[HAX_EXIT_MMIO_DONE], other,
 		   st->get_regs, st->set_regs);
 	DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_INFO_LEVEL,
 		   "aehd-haxm vm%llu/%d kvm: exits=%llu pf_fixed=%llu emul=%llu tlb_flush=%llu "
@@ -834,6 +841,11 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 			}
 		}
 
+		/* HAX_CAP_MMIO_DONE_EXIT: only meaningful right after a FAST_MMIO */
+		vcpu->arch.haxm_mmio_done = tun->mmio_done_exit &&
+					    tun->_exit_status == HAX_EXIT_FAST_MMIO;
+		tun->mmio_done_exit = 0;
+
 		krun->request_interrupt_window = (u8)tun->request_interrupt_window;
 		/* never clear a pending kick/run-timer event here, only add to it */
 		if (tun->user_event_pending)
@@ -869,6 +881,26 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		 * This used to be tested as "== 10" below and ended the VM with a
 		 * bogus triple fault whenever a guest ran 1 s without other exits.
 		 */
+		if (krun->exit_reason == AEHD_EXIT_HAXM_MMIO_DONE) {
+			tun->_exit_status = HAX_EXIT_MMIO_DONE;
+			return 0;
+		}
+
+		if (krun->exit_reason == AEHD_EXIT_HAXM_STRING_MMIO) {
+			struct hax_string_mmio *sm = (struct hax_string_mmio *)ctx->io_buffer;
+
+			sm->op = krun->haxm_string_mmio.op;
+			sm->size = krun->haxm_string_mmio.size;
+			sm->df = krun->haxm_string_mmio.df;
+			sm->pad = 0;
+			sm->count = krun->haxm_string_mmio.count;
+			sm->dst_gpa = krun->haxm_string_mmio.dst_gpa;
+			sm->src_gpa = krun->haxm_string_mmio.src_gpa;
+			sm->value = krun->haxm_string_mmio.value;
+			tun->_exit_status = HAX_EXIT_STRING_MMIO;
+			return 0;
+		}
+
 		if (krun->exit_reason == AEHD_EXIT_HOST_INTR) {
 			tun->_exit_status = HAX_EXIT_INTERRUPT;
 			return 0;

@@ -17,7 +17,7 @@
 #include "defines.h"
 #include "hax_interface.h"
 
-#define HAXM_STATS_NR_EXIT	16
+#define HAXM_STATS_NR_EXIT	17
 #define HAXM_STATS_INTERVAL_S	5
 
 /*

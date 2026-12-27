@@ -375,6 +375,8 @@ struct kvm_vcpu_arch {
 	u32 haxm_excbmp;
 	/* HAXM ioctl client (tunnel set up): host interrupts end RUN */
 	bool haxm_mode;
+	/* HAXM mmio_done_exit: stop once the serviced MMIO insn is finished */
+	bool haxm_mmio_done;
 	u32 haxm_last_err;
 
 	size_t cr0;
