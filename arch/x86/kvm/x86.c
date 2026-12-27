@@ -5024,8 +5024,19 @@ int kvm_arch_vcpu_ioctl_run(struct kvm_vcpu *vcpu, struct kvm_run *kvm_run)
 			r = 0;
 			goto out;
 		}
-	} else
+	} else {
 		WARN_ON(vcpu->arch.pio.count || vcpu->mmio_needed);
+		/*
+		 * HAXM mmio_done_exit after an OUT: the exit handler already
+		 * finished the instruction, nothing to complete.
+		 */
+		if (vcpu->arch.haxm_mmio_done) {
+			vcpu->arch.haxm_mmio_done = false;
+			kvm_run->exit_reason = AEHD_EXIT_HAXM_MMIO_DONE;
+			r = 0;
+			goto out;
+		}
+	}
 	vcpu->arch.haxm_mmio_done = false;
 
 	r = vcpu_run(vcpu);

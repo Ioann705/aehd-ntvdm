@@ -242,6 +242,8 @@ struct hax_module_version {
 #define HAX_CAP_RAM_FAULTISMMIO    (1 << 10)
 // hax_tunnel.mmio_done_exit / HAX_EXIT_MMIO_DONE are supported.
 #define HAX_CAP_MMIO_DONE_EXIT     (1 << 11)
+/* mmio_done_exit is also honoured after a non-string HAX_EXIT_IO */
+#define HAX_CAP_IO_DONE_EXIT       (1 << 12)
 
 struct hax_capabilityinfo {
     /*

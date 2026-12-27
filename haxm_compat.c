@@ -82,7 +82,7 @@ static int haxm_top_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		cap.winfo = HAX_CAP_EPT | HAX_CAP_FASTMMIO | HAX_CAP_UG |
 			    HAX_CAP_64BIT_RAMBLOCK | HAX_CAP_64BIT_SETRAM |
 			    HAX_CAP_TUNNEL_PAGE | HAX_CAP_RAM_FAULTISMMIO |
-			    HAX_CAP_MMIO_DONE_EXIT;
+			    HAX_CAP_MMIO_DONE_EXIT | HAX_CAP_IO_DONE_EXIT;
 
 		cap.mem_quota = 0; /* Без жесткого лимита памяти */
 		return aehdUpdateReturnBuffer(pIrp, 0, &cap, sizeof(cap));
@@ -841,9 +841,11 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 			}
 		}
 
-		/* HAX_CAP_MMIO_DONE_EXIT: only meaningful right after a FAST_MMIO */
+		/* HAX_CAP_MMIO_DONE_EXIT / HAX_CAP_IO_DONE_EXIT: only right after a
+		 * FAST_MMIO or a non-string port I/O exit */
 		vcpu->arch.haxm_mmio_done = tun->mmio_done_exit &&
-					    tun->_exit_status == HAX_EXIT_FAST_MMIO;
+			(tun->_exit_status == HAX_EXIT_FAST_MMIO ||
+			 (tun->_exit_status == HAX_EXIT_IO && !(tun->io._flags & 1)));
 		tun->mmio_done_exit = 0;
 
 		krun->request_interrupt_window = (u8)tun->request_interrupt_window;
