@@ -642,6 +642,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 			ctx->tunnel_userva = (size_t)uva;
 			ctx->io_userva = (size_t)uva + PAGE_SIZE;
 		}
+		vcpu->arch.haxm_mode = true;
 
 		RtlZeroMemory(&info, sizeof(info));
 		info.va = ctx->tunnel_userva;
@@ -858,6 +859,11 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		 * This used to be tested as "== 10" below and ended the VM with a
 		 * bogus triple fault whenever a guest ran 1 s without other exits.
 		 */
+		if (krun->exit_reason == AEHD_EXIT_HOST_INTR) {
+			tun->_exit_status = HAX_EXIT_INTERRUPT;
+			return 0;
+		}
+
 		if (krun->exit_reason == AEHD_EXIT_INTR) {
 			tun->_exit_status = HAX_EXIT_PAUSED;
 			return 0;

@@ -4362,6 +4362,11 @@ static int handle_exception(struct kvm_vcpu *vcpu)
 static int handle_external_interrupt(struct kvm_vcpu *vcpu)
 {
 	++vcpu->stat.irq_exits;
+	/* HAXM semantics, see intr_interception() in svm.c */
+	if (vcpu->arch.haxm_mode) {
+		vcpu->run->exit_reason = AEHD_EXIT_HOST_INTR;
+		return 0;
+	}
 	return 1;
 }
 

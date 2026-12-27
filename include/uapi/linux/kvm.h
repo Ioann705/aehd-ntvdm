@@ -87,6 +87,8 @@ struct kvm_irqchip {
 #define AEHD_EXIT_EPR              23
 #define AEHD_EXIT_SYSTEM_EVENT     24
 #define AEHD_EXIT_IOAPIC_EOI       26
+/* HAXM compat: a host interrupt ended the run (HAX_EXIT_INTERRUPT) */
+#define AEHD_EXIT_HOST_INTR        27
 
 /* For AEHD_EXIT_INTERNAL_ERROR */
 /* Emulate instruction failed. */

@@ -1990,6 +1990,16 @@ static int nmi_interception(struct vcpu_svm *svm)
 static int intr_interception(struct vcpu_svm *svm)
 {
 	++svm->vcpu.stat.irq_exits;
+	/*
+	 * Intel HAXM returns to user mode on every host interrupt
+	 * (HAX_EXIT_INTERRUPT), and NTVDM depends on it: its CPU thread
+	 * dispatches pending IRQs and releases paced timer ticks between two
+	 * RUNs. Resuming here starved a guest that polls without other exits.
+	 */
+	if (svm->vcpu.arch.haxm_mode) {
+		svm->vcpu.run->exit_reason = AEHD_EXIT_HOST_INTR;
+		return 0;
+	}
 	return 1;
 }
 

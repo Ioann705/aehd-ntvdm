@@ -373,6 +373,8 @@ struct kvm_vcpu_arch {
 	u32 regs_dirty;
 
 	u32 haxm_excbmp;
+	/* HAXM ioctl client (tunnel set up): host interrupts end RUN */
+	bool haxm_mode;
 	u32 haxm_last_err;
 
 	size_t cr0;
