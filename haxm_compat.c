@@ -817,11 +817,19 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 
 			tun->_exit_status = HAX_EXIT_IO;
 			tun->io._direction = (krun->io.direction == AEHD_EXIT_IO_IN) ? 1 : 0;
-//			tun->io._df = 0;
+			/*
+			 * HAXM ABI: _flags bit0 = string I/O, _count elements in io_buffer.
+			 * NTVDM tests (_flags & 1) to pick EventVdmStringIo(); the old 0x02
+			 * made it handle only the first element of a batched REP INS.
+			 * KVM's PIO read-ahead buffer is filled and consumed in port order
+			 * for either DF, while _df tells NTVDM the buffer is in reversed
+			 * (memory) order - so _df must stay 0 here.
+			 */
+			tun->io._df = 0;
 			tun->io._size = krun->io.size;
 			tun->io._port = krun->io.port;
 			tun->io._count = (uint16_t)krun->io.count;
-			tun->io._flags = (krun->io.count > 1) ? 0x02 : 0x00;
+			tun->io._flags = (krun->io.count > 1) ? 0x01 : 0x00;
 //			tun->io._vaddr = ctx->io_userva;
 
 			if (krun->io.direction == AEHD_EXIT_IO_OUT) {
