@@ -537,9 +537,12 @@ static void haxm_stats_report(struct kvm_vcpu *vcpu, struct haxm_vcpu_stats *st,
 		 */
 		struct kvm_regs kr;
 		struct kvm_sregs ksr;
+		u8 code[12];
 
 		kvm_arch_vcpu_ioctl_get_regs(vcpu, &kr);
 		kvm_arch_vcpu_ioctl_get_sregs(vcpu, &ksr);
+		RtlZeroMemory(code, sizeof(code));
+		kvm_read_guest(vcpu->kvm, ksr.cs.base + kr.rip, code, sizeof(code));
 		DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_INFO_LEVEL,
 			   "aehd-haxm vm%llu/%d guest: cs=%04x eip=%llx flags=%llx cr0=%llx | irq_inj=%llu "
 			   "kicks=%llu irq_pending=%d/%x req_win=%u ready=%u if_flag=%u\n",
@@ -547,6 +550,13 @@ static void haxm_stats_report(struct kvm_vcpu *vcpu, struct haxm_vcpu_stats *st,
 			   st->interrupts, st->kicks, vcpu->arch.interrupt.pending, vcpu->arch.interrupt.nr,
 			   vcpu->run->request_interrupt_window, vcpu->run->ready_for_interrupt_injection,
 			   vcpu->run->if_flag);
+		DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_INFO_LEVEL,
+			   "aehd-haxm vm%llu/%d code: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x "
+			   "| ax=%llx bx=%llx cx=%llx dx=%llx si=%llx di=%llx sp=%llx ds=%04x es=%04x ss=%04x\n",
+			   vcpu->kvm->vm_id, vcpu->vcpu_id, code[0], code[1], code[2], code[3], code[4],
+			   code[5], code[6], code[7], code[8], code[9], code[10], code[11],
+			   kr.rax, kr.rbx, kr.rcx, kr.rdx, kr.rsi, kr.rdi, kr.rsp,
+			   ksr.ds.selector, ksr.es.selector, ksr.ss.selector);
 	}
 
 	st->last_report = now.QuadPart;
