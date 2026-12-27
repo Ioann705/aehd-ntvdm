@@ -105,6 +105,13 @@
     <PreBuildEvent>
       <Command>$(SolutionDir)\..\build\asmgen\x64\$(Configuration)\asmgen.exe &gt; $(ProjectDir)..\__asm.inc</Command>
     </PreBuildEvent>
+    <PostBuildEvent>
+      <Command>copy /Y "$(ProjectDir)..\aehd_ntvdm.inf" "$(OutDir)"
+copy /Y "$(ProjectDir)..\install.bat" "$(OutDir)"
+copy /Y "$(ProjectDir)..\uninstall.bat" "$(OutDir)"
+copy /Y "$(ProjectDir)..\switch_driver.bat" "$(OutDir)"</Command>
+      <Message>Copying installation files to the output directory</Message>
+    </PostBuildEvent>
     <DriverSign />
     <DriverSign>
       <FileDigestAlgorithm>sha256</FileDigestAlgorithm>
@@ -119,6 +126,13 @@
     <PreBuildEvent>
       <Command>$(SolutionDir)\..\build\asmgen\x64\$(Configuration)\asmgen.exe &gt; $(ProjectDir)..\__asm.inc</Command>
     </PreBuildEvent>
+    <PostBuildEvent>
+      <Command>copy /Y "$(ProjectDir)..\aehd_ntvdm.inf" "$(OutDir)"
+copy /Y "$(ProjectDir)..\install.bat" "$(OutDir)"
+copy /Y "$(ProjectDir)..\uninstall.bat" "$(OutDir)"
+copy /Y "$(ProjectDir)..\switch_driver.bat" "$(OutDir)"</Command>
+      <Message>Copying installation files to the output directory</Message>
+    </PostBuildEvent>
     <MASM>
       <IncludePaths>$(ProjectDir)..\;%(IncludePaths)</IncludePaths>
     </MASM>
