@@ -4607,7 +4607,13 @@ static int vcpu_enter_guest(struct kvm_vcpu *vcpu)
 	 */
 	smp_mb();
 
-	if (vcpu->mode == EXITING_GUEST_MODE || vcpu->requests) {
+	/*
+	 * user_event_pending (HAXM KICKOFF, run timer) is set before the kick
+	 * and only IPIs a vCPU already IN_GUEST_MODE: test it after the barrier
+	 * above so a kick landing just before VMRUN is not lost.
+	 */
+	if (vcpu->mode == EXITING_GUEST_MODE || vcpu->requests ||
+	    *(volatile u8 *)&vcpu->run->user_event_pending) {
 		vcpu->mode = OUTSIDE_GUEST_MODE;
 		smp_wmb();
 		local_irq_enable();

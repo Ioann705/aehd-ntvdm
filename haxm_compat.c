@@ -756,6 +756,16 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 	}
 
 	case HAX_VCPU_IOCTL_KICKOFF:
+		/*
+		 * NTVDM kicks when a worker thread raised an IRQ while the vCPU
+		 * runs, and needs RUN to return so it can arm the interrupt window.
+		 * kvm_vcpu_kick() alone only forces a VM exit, after which vcpu_run()
+		 * re-enters the guest: the IRQ then waited for an unrelated exit to
+		 * user mode, or for the 1 s run timer. user_event_pending makes
+		 * vcpu_run() return (AEHD_EXIT_INTR -> HAX_EXIT_PAUSED).
+		 */
+		vcpu->run->user_event_pending = 1;
+		smp_mb();
 		kvm_vcpu_kick(vcpu);
 		return 0;
 	case HAX_VCPU_IOCTL_RUN: {
@@ -790,7 +800,9 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		}
 
 		krun->request_interrupt_window = (u8)tun->request_interrupt_window;
-		krun->user_event_pending = (u8)tun->user_event_pending;
+		/* never clear a pending kick/run-timer event here, only add to it */
+		if (tun->user_event_pending)
+			krun->user_event_pending = 1;
 
 		t0 = KeQueryPerformanceCounter(NULL);
 		r = kvm_vcpu_fast_ioctl_run(pDevObj);
@@ -816,7 +828,18 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 
 //		ctx->last_ex_vec = 0xFFFFFFFF;
 
-		if (krun->exit_reason == 10) { /* AEHD_EXIT_SHUTDOWN */
+		/*
+		 * vcpu_run() returned because user_event_pending was set (KICKOFF or
+		 * the periodic run timer): not an error, NTVDM just re-iterates.
+		 * This used to be tested as "== 10" below and ended the VM with a
+		 * bogus triple fault whenever a guest ran 1 s without other exits.
+		 */
+		if (krun->exit_reason == AEHD_EXIT_INTR) {
+			tun->_exit_status = HAX_EXIT_PAUSED;
+			return 0;
+		}
+
+		if (krun->exit_reason == AEHD_EXIT_SHUTDOWN) {
 #ifndef RELEASE
 			static int sd_cnt = 0;
 			if (sd_cnt < 1) {
