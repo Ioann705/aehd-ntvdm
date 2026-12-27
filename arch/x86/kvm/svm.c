@@ -991,6 +991,7 @@ static void init_vmcb(struct vcpu_svm *svm)
 		save->cr4 = 0;
 	}
 	svm->asid_generation = 0;
+	svm->last_cpu = -1;
 
 	svm->nested.vmcb = 0;
 	svm->vcpu.arch.hflags = 0;
@@ -1338,10 +1339,26 @@ static void svm_vcpu_put(struct kvm_vcpu *vcpu)
 static void svm_save_host_state(struct kvm_vcpu *vcpu)
 {
 	struct vcpu_svm *svm = to_svm(vcpu);
+	int cpu = raw_smp_processor_id();
+	u64 efer;
 	int i;
 
-	svm->asid_generation = 0;
-	mark_all_dirty(svm->vmcb);
+	/*
+	 * Invalidating the ASID and all VMCB clean bits before every VMRUN
+	 * made each entry start with an empty guest TLB and a full VMCB
+	 * reload.  Like upstream KVM (svm_vcpu_load), only do it when the
+	 * vCPU arrives on a different physical CPU than its last VMRUN.
+	 *
+	 * Also do it when EFER.SVME is already set: then another hypervisor
+	 * holds SVM on this core and may have used our ASID or VMCB cache in
+	 * between, so keep the previous conservative behaviour there.
+	 */
+	rdmsrl(MSR_EFER, efer);
+	if (svm->last_cpu != cpu || (efer & EFER_SVME)) {
+		svm->last_cpu = cpu;
+		svm->asid_generation = 0;
+		mark_all_dirty(svm->vmcb);
+	}
 
 #ifdef CONFIG_X86_64
 	rdmsrl(MSR_GS_BASE, to_svm(vcpu)->host.gs_base);
