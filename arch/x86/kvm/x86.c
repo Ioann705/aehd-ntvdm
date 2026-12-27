@@ -5058,6 +5058,70 @@ int kvm_task_switch(struct kvm_vcpu *vcpu, u16 tss_selector, int idt_index,
 	return EMULATE_DONE;
 }
 
+static bool kvm_segment_equal(const struct kvm_segment *a,
+			      const struct kvm_segment *b)
+{
+	return a->base == b->base && a->limit == b->limit &&
+	       a->selector == b->selector && a->type == b->type &&
+	       a->present == b->present && a->dpl == b->dpl &&
+	       a->db == b->db && a->s == b->s && a->l == b->l &&
+	       a->g == b->g && a->avl == b->avl && a->unusable == b->unusable;
+}
+
+int kvm_arch_vcpu_ioctl_set_sregs(struct kvm_vcpu *vcpu,
+				  struct kvm_sregs *sregs);
+
+/*
+ * Set sregs when the caller already holds the current state @cur (from
+ * kvm_arch_vcpu_ioctl_get_sregs()).  Callers that write the whole register
+ * file back after every exit - the HAXM compatibility layer does so for
+ * each exit NTVDM handles - usually change no control state at all and at
+ * most a few segment registers.  If control registers, EFER, APIC base,
+ * descriptor tables are unchanged and no interrupt is to be queued, only
+ * write CR2 and the segments that differ, exactly as the full version
+ * would; anything else takes the full kvm_arch_vcpu_ioctl_set_sregs().
+ */
+int kvm_arch_vcpu_set_sregs_delta(struct kvm_vcpu *vcpu,
+				  const struct kvm_sregs *cur,
+				  struct kvm_sregs *sregs)
+{
+	static const int seg_id[8] = {
+		VCPU_SREG_CS, VCPU_SREG_DS, VCPU_SREG_ES, VCPU_SREG_FS,
+		VCPU_SREG_GS, VCPU_SREG_SS, VCPU_SREG_TR, VCPU_SREG_LDTR
+	};
+	const struct kvm_segment *old[8] = {
+		&cur->cs, &cur->ds, &cur->es, &cur->fs,
+		&cur->gs, &cur->ss, &cur->tr, &cur->ldt
+	};
+	struct kvm_segment *new[8] = {
+		&sregs->cs, &sregs->ds, &sregs->es, &sregs->fs,
+		&sregs->gs, &sregs->ss, &sregs->tr, &sregs->ldt
+	};
+	bool changed = false;
+	int i;
+
+	if (sregs->cr0 != cur->cr0 || sregs->cr3 != cur->cr3 ||
+	    sregs->cr4 != cur->cr4 || sregs->cr8 != cur->cr8 ||
+	    sregs->efer != cur->efer || sregs->apic_base != cur->apic_base ||
+	    sregs->gdt.base != cur->gdt.base || sregs->gdt.limit != cur->gdt.limit ||
+	    sregs->idt.base != cur->idt.base || sregs->idt.limit != cur->idt.limit)
+		return kvm_arch_vcpu_ioctl_set_sregs(vcpu, sregs);
+	for (i = 0; i < ARRAY_SIZE(sregs->interrupt_bitmap); i++)
+		if (sregs->interrupt_bitmap[i])
+			return kvm_arch_vcpu_ioctl_set_sregs(vcpu, sregs);
+
+	vcpu->arch.cr2 = sregs->cr2;
+	for (i = 0; i < 8; i++) {
+		if (kvm_segment_equal(old[i], new[i]))
+			continue;
+		kvm_set_segment(vcpu, new[i], seg_id[i]);
+		changed = true;
+	}
+	if (changed)
+		kvm_make_request(AEHD_REQ_EVENT, vcpu);
+	return 0;
+}
+
 int kvm_arch_vcpu_ioctl_set_sregs(struct kvm_vcpu *vcpu,
 				  struct kvm_sregs *sregs)
 {

@@ -22,6 +22,8 @@ extern int kvm_arch_vcpu_ioctl_get_regs(struct kvm_vcpu *vcpu, struct kvm_regs *
 extern int kvm_arch_vcpu_ioctl_set_regs(struct kvm_vcpu *vcpu, struct kvm_regs *regs);
 extern int kvm_arch_vcpu_ioctl_get_sregs(struct kvm_vcpu *vcpu, struct kvm_sregs *sregs);
 extern int kvm_arch_vcpu_ioctl_set_sregs(struct kvm_vcpu *vcpu, struct kvm_sregs *sregs);
+extern int kvm_arch_vcpu_set_sregs_delta(struct kvm_vcpu *vcpu, const struct kvm_sregs *cur,
+					 struct kvm_sregs *sregs);
 extern int kvm_arch_vcpu_ioctl_get_fpu(struct kvm_vcpu *vcpu, struct kvm_fpu *fpu);
 extern int kvm_arch_vcpu_ioctl_set_fpu(struct kvm_vcpu *vcpu, struct kvm_fpu *fpu);
 extern int kvm_arch_vcpu_ioctl_translate(struct kvm_vcpu *vcpu, struct kvm_translation *tr);
@@ -351,7 +353,7 @@ static int haxm_get_regs(struct kvm_vcpu *vcpu, struct vcpu_state_t *state)
 static int haxm_set_regs(struct kvm_vcpu *vcpu, const struct vcpu_state_t *state)
 {
 	struct kvm_regs kregs;
-	struct kvm_sregs ksregs;
+	struct kvm_sregs ksregs, cur;
 
 	bool intel = !is_amd_cpu();
 	int r;
@@ -374,6 +376,7 @@ static int haxm_set_regs(struct kvm_vcpu *vcpu, const struct vcpu_state_t *state
 	}
 
 	RtlZeroMemory(ksregs.interrupt_bitmap, sizeof(ksregs.interrupt_bitmap));
+	cur = ksregs;
 
 	haxm_seg_to_kvm(&state->_cs, &ksregs.cs);
 	haxm_seg_to_kvm(&state->_ss, &ksregs.ss);
@@ -396,7 +399,8 @@ static int haxm_set_regs(struct kvm_vcpu *vcpu, const struct vcpu_state_t *state
 	ksregs.efer = state->_efer;
 
 	/* 2. Применяем sregs ПЕРВЫМИ, чтобы включить CR0.PE и 32-битный CS до записи 32-битного RIP */
-	r = kvm_arch_vcpu_ioctl_set_sregs(vcpu, &ksregs);
+	/* only touches what NTVDM actually changed; see x86.c */
+	r = kvm_arch_vcpu_set_sregs_delta(vcpu, &cur, &ksregs);
 	if (r) {
 		if (intel)
 			vmx_release(vcpu);
