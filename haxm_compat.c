@@ -37,6 +37,12 @@ extern void vmx_release(struct kvm_vcpu *vcpu);
 // прототипы функций
 static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u32 flags);
 
+static int haxm_set_region(struct kvm *kvm, struct kvm_userspace_memory_region *region)
+{
+	kvm->haxm.stats.slot_updates++;
+	return kvm_vm_ioctl_set_memory_region(kvm, region);
+}
+
 // Переменные
 #ifndef RELEASE
 int ex_trace_cnt = 0;
@@ -186,8 +192,12 @@ static int haxm_vm_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		struct hax_set_ram_info *info = (struct hax_set_ram_info *)pin;
 		int r;
 
+		LARGE_INTEGER t0 = KeQueryPerformanceCounter(NULL);
+
 		mutex_lock(&kvm->lock);
 		r = hax_set_ram_helper(kvm, info->pa_start, info->size, info->va, info->flags);
+		kvm->haxm.stats.set_ram_calls++;
+		kvm->haxm.stats.set_ram_ticks += KeQueryPerformanceCounter(NULL).QuadPart - t0.QuadPart;
 		mutex_unlock(&kvm->lock);
 		return r;
 	}
@@ -196,8 +206,12 @@ static int haxm_vm_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		struct hax_set_ram_info2 *info = (struct hax_set_ram_info2 *)pin;
 		int r;
 
+		LARGE_INTEGER t0 = KeQueryPerformanceCounter(NULL);
+
 		mutex_lock(&kvm->lock);
 		r = hax_set_ram_helper(kvm, info->pa_start, info->size, info->va, info->flags);
+		kvm->haxm.stats.set_ram_calls++;
+		kvm->haxm.stats.set_ram_ticks += KeQueryPerformanceCounter(NULL).QuadPart - t0.QuadPart;
 		mutex_unlock(&kvm->lock);
 		return r;
 	}
@@ -441,6 +455,57 @@ static int haxm_set_regs(struct kvm_vcpu *vcpu, const struct vcpu_state_t *state
 /* Внешняя функция из arch/x86/kvm/svm.c и memory mapper из AEHD */
 extern void svm_set_haxm_excbmp(struct kvm_vcpu *vcpu, u32 bmp);
 
+#define STAT_DELTA(f) (ks->f - st->kvm_base.f)
+#define TICKS_MS(t) ((u64)(t) * 1000 / (u64)freq.QuadPart)
+
+/* Print the counters of the last interval (or of the tail on teardown). */
+static void haxm_stats_report(struct kvm_vcpu *vcpu, struct haxm_vcpu_stats *st, bool final)
+{
+	LARGE_INTEGER freq, now;
+	struct kvm_vcpu_stat *ks = &vcpu->stat;
+	struct haxm_vm_stats *vs = &vcpu->kvm->haxm.stats;
+	const u64 *x = st->exit;
+	u64 other;
+
+	now = KeQueryPerformanceCounter(&freq);
+	if (!st->last_report) {
+		st->last_report = now.QuadPart;
+		return;
+	}
+	if (!final && now.QuadPart - st->last_report < freq.QuadPart * HAXM_STATS_INTERVAL_S)
+		return;
+
+	other = x[0] + x[HAX_EXIT_MMIO] + x[HAX_EXIT_REALMODE] + x[HAX_EXIT_UNKNOWN] +
+		x[HAX_EXIT_STATECHANGE] + x[HAX_EXIT_PAGEFAULT] + x[HAX_EXIT_DEBUG] +
+		x[13] + x[14] + x[15];
+	DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL,
+		   "aehd-haxm vm%llu/%d %llums: runs=%llu in_run=%llums | io=%llu mmio=%llu "
+		   "exc=%llu irqwin=%llu hlt=%llu paused=%llu other=%llu | getregs=%llu setregs=%llu\n",
+		   vcpu->kvm->vm_id, vcpu->vcpu_id, TICKS_MS(now.QuadPart - st->last_report),
+		   st->runs, TICKS_MS(st->run_ticks), x[HAX_EXIT_IO], x[HAX_EXIT_FAST_MMIO],
+		   x[HAX_EXIT_NMI], x[HAX_EXIT_INTERRUPT], x[HAX_EXIT_HLT], x[HAX_EXIT_PAUSED], other,
+		   st->get_regs, st->set_regs);
+	DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL,
+		   "aehd-haxm vm%llu/%d kvm: exits=%llu pf_fixed=%llu emul=%llu tlb_flush=%llu "
+		   "host_reload=%llu zapped=%lu | set_ram=%llu (%llums) slot_updates=%llu\n",
+		   vcpu->kvm->vm_id, vcpu->vcpu_id, STAT_DELTA(exits), STAT_DELTA(pf_fixed),
+		   STAT_DELTA(insn_emulation), STAT_DELTA(tlb_flush), STAT_DELTA(host_state_reload),
+		   vcpu->kvm->stat.mmu_shadow_zapped - st->zapped_base,
+		   vs->set_ram_calls - st->vm_base.set_ram_calls,
+		   TICKS_MS(vs->set_ram_ticks - st->vm_base.set_ram_ticks),
+		   vs->slot_updates - st->vm_base.slot_updates);
+
+	st->last_report = now.QuadPart;
+	st->runs = st->run_ticks = st->get_regs = st->set_regs = 0;
+	RtlZeroMemory(st->exit, sizeof(st->exit));
+	st->kvm_base = *ks;
+	st->zapped_base = vcpu->kvm->stat.mmu_shadow_zapped;
+	st->vm_base = *vs;
+}
+
+#undef STAT_DELTA
+#undef TICKS_MS
+
 /* Получить или создать контекст туннеля для vCPU */
 static struct haxm_vcpu_compat_ctx *haxm_get_vcpu_ctx(struct aehd_device_extension *devext)
 {
@@ -536,6 +601,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 #ifndef RELEASE
 		static int get_regs_cnt = 0;
 #endif
+		ctx->stats.get_regs++;
 		r = haxm_get_regs(vcpu, &state);
 		if (r)
 			return r;
@@ -564,6 +630,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 				 state->_rip, state->_cr0);
 		}
 #endif
+		ctx->stats.set_regs++;
 		return haxm_set_regs(vcpu, state);
 	}
 
@@ -687,9 +754,14 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 	case HAX_VCPU_IOCTL_RUN: {
 		struct hax_tunnel *tun = ctx->tunnel;
 		struct kvm_run *krun = vcpu->run;
+		LARGE_INTEGER t0;
 
 		if (!tun || !krun)
 			return -EINVAL;
+
+		/* account the exit user mode has just handled */
+		ctx->stats.exit[tun->_exit_status < HAXM_STATS_NR_EXIT ? tun->_exit_status : 0]++;
+		haxm_stats_report(vcpu, &ctx->stats, false);
 
 		/* 1. Если предыдущий выход был чтением из порта (IN), возвращаем данные в KVM */
 		if (tun->_exit_status == HAX_EXIT_IO && tun->io._direction == 1) {
@@ -713,7 +785,10 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		krun->request_interrupt_window = (u8)tun->request_interrupt_window;
 		krun->user_event_pending = (u8)tun->user_event_pending;
 
+		t0 = KeQueryPerformanceCounter(NULL);
 		r = kvm_vcpu_fast_ioctl_run(pDevObj);
+		ctx->stats.run_ticks += KeQueryPerformanceCounter(NULL).QuadPart - t0.QuadPart;
+		ctx->stats.runs++;
 
 		tun->ready_for_interrupt_injection = krun->ready_for_interrupt_injection;
 		tun->apic_base = krun->apic_base;
@@ -950,14 +1025,14 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 		region.slot = 0;
 		region.guest_phys_addr = 0;
 		region.memory_size = 0;
-		kvm_vm_ioctl_set_memory_region(kvm, &region);
+		haxm_set_region(kvm, &region);
 
 		for (s = 1; s <= 352; s++) {
 			RtlZeroMemory(&region, sizeof(region));
 			region.slot = s;
 			region.guest_phys_addr = 0xA0000ULL + ((u64)(s - 1) << 12);
 			region.memory_size = 0;
-			kvm_vm_ioctl_set_memory_region(kvm, &region);
+			haxm_set_region(kvm, &region);
 		}
 		kvm->haxm.low_ram_split = true;
 	}
@@ -970,7 +1045,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 			region.slot = 0;
 			region.guest_phys_addr = 0;
 			region.memory_size = 0;
-			kvm_vm_ioctl_set_memory_region(kvm, &region);
+			haxm_set_region(kvm, &region);
 
 			if (!is_invalid) {
 				RtlZeroMemory(&region, sizeof(region));
@@ -980,7 +1055,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 				region.userspace_addr = va;
 				region.flags = mem_flags;
 
-				ret = kvm_vm_ioctl_set_memory_region(kvm, &region);
+				ret = haxm_set_region(kvm, &region);
 				if (ret < 0)
 					return ret;
 			}
@@ -996,7 +1071,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 			region.slot = slot_id;
 			region.guest_phys_addr = cur_pa;
 			region.memory_size = 0;
-			kvm_vm_ioctl_set_memory_region(kvm, &region);
+			haxm_set_region(kvm, &region);
 
 			if (!is_invalid) {
 				RtlZeroMemory(&region, sizeof(region));
@@ -1006,7 +1081,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 				region.userspace_addr = va + offset;
 				region.flags = mem_flags;
 
-				ret = kvm_vm_ioctl_set_memory_region(kvm, &region);
+				ret = haxm_set_region(kvm, &region);
 				if (ret < 0)
 					return ret;
 			}
@@ -1023,7 +1098,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 			region.slot = slot_id;
 			region.guest_phys_addr = cur_pa;
 			region.memory_size = 0;
-			kvm_vm_ioctl_set_memory_region(kvm, &region);
+			haxm_set_region(kvm, &region);
 
 			if (!is_invalid) {
 				RtlZeroMemory(&region, sizeof(region));
@@ -1033,7 +1108,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 				region.userspace_addr = va + offset;
 				region.flags = mem_flags;
 
-				ret = kvm_vm_ioctl_set_memory_region(kvm, &region);
+				ret = haxm_set_region(kvm, &region);
 				if (ret < 0)
 					return ret;
 			}
@@ -1067,7 +1142,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 			region.slot = FIRST_HIGH_SLOT + i;
 			region.guest_phys_addr = s_pa;
 			region.memory_size = 0;
-			kvm_vm_ioctl_set_memory_region(kvm, &region);
+			haxm_set_region(kvm, &region);
 			hs[i].used = false;
 
 			if (s_pa < rem_pa) {
@@ -1078,7 +1153,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 				region.memory_size = left_sz;
 				region.userspace_addr = s_va;
 				region.flags = s_flags;
-				if (kvm_vm_ioctl_set_memory_region(kvm, &region) == 0) {
+				if (haxm_set_region(kvm, &region) == 0) {
 					hs[i].used = true;
 					hs[i].pa = s_pa;
 					hs[i].size = left_sz;
@@ -1104,7 +1179,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 					region.memory_size = right_sz;
 					region.userspace_addr = right_va;
 					region.flags = s_flags;
-					if (kvm_vm_ioctl_set_memory_region(kvm, &region) == 0) {
+					if (haxm_set_region(kvm, &region) == 0) {
 						hs[r_idx].used = true;
 						hs[r_idx].pa = rem_end;
 						hs[r_idx].size = right_sz;
@@ -1142,7 +1217,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 			region.userspace_addr = add_va;
 			region.flags = mem_flags;
 
-			ret = kvm_vm_ioctl_set_memory_region(kvm, &region);
+			ret = haxm_set_region(kvm, &region);
 			if (ret < 0)
 				return ret;
 
@@ -1169,6 +1244,9 @@ void haxm_vcpu_cleanup(PDEVICE_OBJECT pDevObj)
 
 	if (!ctx)
 		return;
+
+	if (vcpu && vcpu->kvm && ctx->stats.last_report)
+		haxm_stats_report(vcpu, &ctx->stats, true);
 
 	if (ctx->tunnel_mdl) {
 		if (ctx->tunnel_userva && vcpu && vcpu->kvm &&

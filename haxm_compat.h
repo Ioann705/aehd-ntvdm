@@ -17,6 +17,27 @@
 #include "defines.h"
 #include "hax_interface.h"
 
+#define HAXM_STATS_NR_EXIT	16
+#define HAXM_STATS_INTERVAL_S	5
+
+/*
+ * Performance counters, reported every HAXM_STATS_INTERVAL_S seconds via
+ * DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL) - visible in DebugView
+ * with "Capture Kernel" + "Enable Verbose Kernel Output".
+ */
+struct haxm_vcpu_stats {
+	LONGLONG last_report;		/* QPC of the last report, 0 = not started */
+	u64 runs;			/* RUN ioctls */
+	u64 run_ticks;			/* QPC ticks spent inside them */
+	u64 exit[HAXM_STATS_NR_EXIT];	/* by HAX exit status handed to user mode */
+	u64 get_regs;
+	u64 set_regs;
+	/* snapshots of the KVM/VM counters at the last report */
+	struct kvm_vcpu_stat kvm_base;
+	ulong zapped_base;
+	struct haxm_vm_stats vm_base;
+};
+
 struct haxm_vcpu_compat_ctx {
 	struct hax_tunnel *tunnel;
 	void *io_buffer;
@@ -26,6 +47,7 @@ struct haxm_vcpu_compat_ctx {
 	PMDL tunnel_mdl;
 	uint32_t last_ex_vec;
 	uint32_t last_ex_err;
+	struct haxm_vcpu_stats stats;
 };
 
 int haxm_compat_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl);

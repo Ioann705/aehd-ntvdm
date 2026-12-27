@@ -313,8 +313,15 @@ struct haxm_high_slot {
 	u64 va;
 };
 
+struct haxm_vm_stats {
+	u64 set_ram_calls;	/* SET_RAM / SET_RAM2 ioctls */
+	u64 set_ram_ticks;	/* QPC ticks spent in them */
+	u64 slot_updates;	/* kvm_vm_ioctl_set_memory_region() calls */
+};
+
 struct haxm_vm_compat {
 	bool low_ram_split;
+	struct haxm_vm_stats stats;
 	struct haxm_high_slot high_slots[HAXM_MAX_HIGH_SLOTS];
 };
 
