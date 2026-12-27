@@ -726,32 +726,6 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		return aehdUpdateReturnBuffer(pIrp, 0, &gpa, sizeof(gpa));
 	}
 
-	case HAX_VCPU_IOCTL_MAP_SECTION: {
-		struct hax_mapviewofsection *req = (struct hax_mapviewofsection *)pin;
-		PVOID baseAddr = (PVOID)(ULONG_PTR)req->BaseAddress;
-		SIZE_T viewSize = (SIZE_T)req->ViewSize;
-		LARGE_INTEGER secOffset;
-		NTSTATUS st;
-
-		secOffset.QuadPart = req->SectionOffset;
-		st = ZwMapViewOfSection((HANDLE)(ULONG_PTR)req->SectionHandle,
-					(HANDLE)(ULONG_PTR)req->ProcessHandle,
-					&baseAddr,
-					(ULONG_PTR)req->ZeroBits,
-					(SIZE_T)req->CommitSize,
-					&secOffset,
-					&viewSize,
-					(SECTION_INHERIT)req->InheritDisposition,
-					req->AllocationType,
-					req->Protect);
-		if (!NT_SUCCESS(st))
-			return -EFAULT;
-
-		req->BaseAddress = (uint64_t)(ULONG_PTR)baseAddr;
-		req->ViewSize = (uint64_t)viewSize;
-		return aehdUpdateReturnBuffer(pIrp, 0, req, sizeof(*req));
-	}
-
 	case HAX_VCPU_IOCTL_KICKOFF:
 		kvm_vcpu_kick(vcpu);
 		return 0;
