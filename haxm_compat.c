@@ -9,7 +9,7 @@
 //#define MAX_HIGH_SLOTS 9
 //#define FIRST_HIGH_SLOT 500
 
-#define MAX_HIGH_SLOTS 93
+#define MAX_HIGH_SLOTS HAXM_MAX_HIGH_SLOTS
 #define FIRST_HIGH_SLOT 416
 
 
@@ -41,16 +41,6 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 #ifndef RELEASE
 int ex_trace_cnt = 0;
 #endif
-
-struct high_slot_entry {
-	bool used;
-	u64 pa;
-	u64 size;
-	u64 va;
-};
-
-static bool g_low_ram_split = false;
-static struct high_slot_entry g_high_slots[MAX_HIGH_SLOTS];
 
 static bool is_amd_cpu(void)
 {
@@ -101,9 +91,6 @@ static int haxm_top_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		if (!is_AMD() && !is_Intel())
 			return -ENODEV;
 
-		g_low_ram_split = false;
-		RtlZeroMemory(g_high_slots, sizeof(g_high_slots));
-		
 		kvm = kvm_create_vm(0);
 		if (IS_ERR(kvm))
 			return PTR_ERR(kvm);
@@ -197,12 +184,22 @@ static int haxm_vm_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 
 	case HAX_VM_IOCTL_SET_RAM: {
 		struct hax_set_ram_info *info = (struct hax_set_ram_info *)pin;
-		return hax_set_ram_helper(kvm, info->pa_start, info->size, info->va, info->flags);
+		int r;
+
+		mutex_lock(&kvm->lock);
+		r = hax_set_ram_helper(kvm, info->pa_start, info->size, info->va, info->flags);
+		mutex_unlock(&kvm->lock);
+		return r;
 	}
 
 	case HAX_VM_IOCTL_SET_RAM2: {
 		struct hax_set_ram_info2 *info = (struct hax_set_ram_info2 *)pin;
-		return hax_set_ram_helper(kvm, info->pa_start, info->size, info->va, info->flags);
+		int r;
+
+		mutex_lock(&kvm->lock);
+		r = hax_set_ram_helper(kvm, info->pa_start, info->size, info->va, info->flags);
+		mutex_unlock(&kvm->lock);
+		return r;
 	}
 
 	default:
@@ -943,10 +940,11 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 //	bool is_invalid = (flags & HAX_RAM_INFO_INVALID) != 0;
 
 	u32 mem_flags = (flags & HAX_RAM_INFO_ROM) ? AEHD_MEM_READONLY : 0;
+	struct haxm_high_slot *hs = kvm->haxm.high_slots;
 
 	/* Если пришёл точечный запрос внутри 0..640 КБ (например, EMS-окно лоадера Draft_l.exe на 0x40000),
 	 * переводим нижнюю память в постраничный режим */
-	if (!g_low_ram_split && pa_start > 0 && pa_start < 0xA0000ULL) {
+	if (!kvm->haxm.low_ram_split && pa_start > 0 && pa_start < 0xA0000ULL) {
 		u32 s;
 		RtlZeroMemory(&region, sizeof(region));
 		region.slot = 0;
@@ -961,10 +959,10 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 			region.memory_size = 0;
 			kvm_vm_ioctl_set_memory_region(kvm, &region);
 		}
-		g_low_ram_split = true;
+		kvm->haxm.low_ram_split = true;
 	}
 
-	if (!g_low_ram_split) {
+	if (!kvm->haxm.low_ram_split) {
 		/* РЕЖИМ ПО УМОЛЧАНИЮ (1-в-1 как в рабочей версии от 23.12):
 		 * 1. Базовые 640 КБ (0x00000000..0x0009FFFF) одним сплошным слотом 0 */
 		if (pa_start == 0 && size >= 0xA0000ULL) {
@@ -1053,13 +1051,14 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 		int i;
 
 		for (i = 0; i < MAX_HIGH_SLOTS; i++) {
-			if (!g_high_slots[i].used)
+			if (!hs[i].used)
 				continue;
 
-			u64 s_pa = g_high_slots[i].pa;
-			u64 s_size = g_high_slots[i].size;
+			u64 s_pa = hs[i].pa;
+			u64 s_size = hs[i].size;
 			u64 s_end = s_pa + s_size;
-			u64 s_va = g_high_slots[i].va;
+			u64 s_va = hs[i].va;
+			u32 s_flags = hs[i].flags;
 
 			if (s_end <= rem_pa || s_pa >= rem_end)
 				continue;
@@ -1069,7 +1068,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 			region.guest_phys_addr = s_pa;
 			region.memory_size = 0;
 			kvm_vm_ioctl_set_memory_region(kvm, &region);
-			g_high_slots[i].used = false;
+			hs[i].used = false;
 
 			if (s_pa < rem_pa) {
 				u64 left_sz = rem_pa - s_pa;
@@ -1078,12 +1077,13 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 				region.guest_phys_addr = s_pa;
 				region.memory_size = left_sz;
 				region.userspace_addr = s_va;
-				region.flags = mem_flags;
+				region.flags = s_flags;
 				if (kvm_vm_ioctl_set_memory_region(kvm, &region) == 0) {
-					g_high_slots[i].used = true;
-					g_high_slots[i].pa = s_pa;
-					g_high_slots[i].size = left_sz;
-					g_high_slots[i].va = s_va;
+					hs[i].used = true;
+					hs[i].pa = s_pa;
+					hs[i].size = left_sz;
+					hs[i].va = s_va;
+					hs[i].flags = s_flags;
 				}
 			}
 
@@ -1092,7 +1092,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 				u64 right_va = s_va + (rem_end - s_pa);
 				int r_idx = -1, j;
 				for (j = 0; j < MAX_HIGH_SLOTS; j++) {
-					if (!g_high_slots[j].used) {
+					if (!hs[j].used) {
 						r_idx = j;
 						break;
 					}
@@ -1103,12 +1103,13 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 					region.guest_phys_addr = rem_end;
 					region.memory_size = right_sz;
 					region.userspace_addr = right_va;
-					region.flags = mem_flags;
+					region.flags = s_flags;
 					if (kvm_vm_ioctl_set_memory_region(kvm, &region) == 0) {
-						g_high_slots[r_idx].used = true;
-						g_high_slots[r_idx].pa = rem_end;
-						g_high_slots[r_idx].size = right_sz;
-						g_high_slots[r_idx].va = right_va;
+						hs[r_idx].used = true;
+						hs[r_idx].pa = rem_end;
+						hs[r_idx].size = right_sz;
+						hs[r_idx].va = right_va;
+						hs[r_idx].flags = s_flags;
 					}
 				}
 			}
@@ -1126,7 +1127,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 			int idx = -1;
 
 			for (i = 0; i < MAX_HIGH_SLOTS; i++) {
-				if (!g_high_slots[i].used) {
+				if (!hs[i].used) {
 					idx = i;
 					break;
 				}
@@ -1145,10 +1146,11 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 			if (ret < 0)
 				return ret;
 
-			g_high_slots[idx].used = true;
-			g_high_slots[idx].pa = add_pa;
-			g_high_slots[idx].size = chunk;
-			g_high_slots[idx].va = add_va;
+			hs[idx].used = true;
+			hs[idx].pa = add_pa;
+			hs[idx].size = chunk;
+			hs[idx].va = add_va;
+			hs[idx].flags = mem_flags;
 
 			add_pa += chunk;
 			add_va += chunk;
