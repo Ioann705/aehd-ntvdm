@@ -14,7 +14,7 @@
 
 
 
-/* Г‚Г­ГҐГёГ­ГЁГҐ ГґГіГ­ГЄГ¶ГЁГЁ ГїГ¤Г°Г  AEHD/KVM ГЁГ§ virt/kvm/kvm_main.c ГЁ arch/x86/kvm/x86.c */
+/* Внешние функции ядра AEHD/KVM из virt/kvm/kvm_main.c и arch/x86/kvm/x86.c */
 extern struct kvm *kvm_create_vm(unsigned long type);
 extern int kvm_vm_ioctl_set_memory_region(struct kvm *kvm,
 					  struct kvm_userspace_memory_region *mem);
@@ -36,7 +36,7 @@ extern void vmx_acquire(struct kvm_vcpu *vcpu);
 extern void vmx_release(struct kvm_vcpu *vcpu);
 
 
-// ГЇГ°Г®ГІГ®ГІГЁГЇГ» ГґГіГ­ГЄГ¶ГЁГ©
+// прототипы функций
 static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u32 flags);
 
 static int haxm_set_region(struct kvm *kvm, struct kvm_userspace_memory_region *region)
@@ -45,7 +45,7 @@ static int haxm_set_region(struct kvm *kvm, struct kvm_userspace_memory_region *
 	return kvm_vm_ioctl_set_memory_region(kvm, region);
 }
 
-// ГЏГҐГ°ГҐГ¬ГҐГ­Г­Г»ГҐ
+// Переменные
 #ifndef RELEASE
 int ex_trace_cnt = 0;
 #endif
@@ -55,7 +55,7 @@ static bool is_amd_cpu(void)
 	return is_AMD();
 }
 
-/* 1. ГЋГЎГ°Г ГЎГ®ГІГ·ГЁГЄ ГіГ°Г®ГўГ­Гї ГЈГ«Г ГўГ­Г®ГЈГ® ГіГ±ГІГ°Г®Г©Г±ГІГўГ  (\\.\HAXM / AEHD_DEVICE_TOP) */
+/* 1. Обработчик уровня главного устройства (\\.\HAXM / AEHD_DEVICE_TOP) */
 static int haxm_top_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 {
 	UNREFERENCED_PARAMETER(pDevObj);
@@ -71,9 +71,9 @@ static int haxm_top_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		struct hax_capabilityinfo cap;
 		RtlZeroMemory(&cap, sizeof(cap));
 
-		// ГЇГ°Г®ГўГҐГ°ГЄГ  ГЇГ°Г®Г¶ГҐГ±Г±Г®Г°Г  (ГЇГ®Г¤Г¤ГҐГ°Г¦ГЁГўГ ГѕГІГ±Гї ГўГҐГІГЄГЁ AMD/Hygon ГЁ Intel/VIA/Zhaoxin)
+		// проверка процессора (поддерживаются ветки AMD/Hygon и Intel/VIA/Zhaoxin)
 		if (!is_AMD() && !is_Intel()) {
-			cap.wstatus = 0; /* ГЌГҐГЇГ®Г¤Г¤ГҐГ°Г¦ГЁГўГ ГҐГ¬Г»Г© CPU вЂ” Г±Г®Г®ГЎГ№Г ГҐГ¬ ГЄГ«ГЁГҐГ­ГІГі, Г·ГІГ® Г¤Г°Г Г©ГўГҐГ° Г­ГҐ Г ГЄГІГЁГўГҐГ­ */
+			cap.wstatus = 0; /* Неподдерживаемый CPU — сообщаем клиенту, что драйвер не активен */
 			return aehdUpdateReturnBuffer(pIrp, 0, &cap, sizeof(cap));
 		}
 
@@ -84,7 +84,7 @@ static int haxm_top_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 			    HAX_CAP_TUNNEL_PAGE | HAX_CAP_RAM_FAULTISMMIO |
 			    HAX_CAP_MMIO_DONE_EXIT | HAX_CAP_IO_DONE_EXIT;
 
-		cap.mem_quota = 0; /* ГЃГҐГ§ Г¦ГҐГ±ГІГЄГ®ГЈГ® Г«ГЁГ¬ГЁГІГ  ГЇГ Г¬ГїГІГЁ */
+		cap.mem_quota = 0; /* Без жесткого лимита памяти */
 		return aehdUpdateReturnBuffer(pIrp, 0, &cap, sizeof(cap));
 	}
 	case HAX_IOCTL_SET_MEMLIMIT:
@@ -95,7 +95,7 @@ static int haxm_top_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		uint32_t vm_id;
 		NTSTATUS rc;
 
-		// ГЇГ°Г®ГўГҐГ°ГЄГ : ГҐГ±Г«ГЁ ГЇГ°Г®Г¶ГҐГ±Г±Г®Г° Г­ГҐ AMD - ГўГ»ГµГ®Г¤!
+		// проверка: если процессор не AMD - выход!
 //		if (!is_amd_cpu())
 		if (!is_AMD() && !is_Intel())
 			return -ENODEV;
@@ -104,7 +104,7 @@ static int haxm_top_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		if (IS_ERR(kvm))
 			return PTR_ERR(kvm);
 
-		/* ГЏГҐГ°ГҐГ¤Г ГҐГ¬ pHandle = NULL: Г±Г®Г§Г¤Г Г±ГІГ±Гї \Device\AEHD_vmX ГЁ \DosDevices\hax_vmXX */
+		/* Передаем pHandle = NULL: создастся \Device\AEHD_vmX и \DosDevices\hax_vmXX */
 		rc = aehdCreateVMDevice(NULL, kvm->vm_id, -1, kvm);
 		if (!NT_SUCCESS(rc)) {
 			kvm_put_kvm(kvm);
@@ -120,7 +120,7 @@ static int haxm_top_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 	}
 }
 
-/* 2. ГЋГЎГ°Г ГЎГ®ГІГ·ГЁГЄ ГіГ°Г®ГўГ­Гї ГўГЁГ°ГІГіГ Г«ГјГ­Г®Г© Г¬Г ГёГЁГ­Г» (\\.\hax_vm00 / AEHD_DEVICE_VM) */
+/* 2. Обработчик уровня виртуальной машины (\\.\hax_vm00 / AEHD_DEVICE_VM) */
 static int haxm_vm_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 {
 	struct aehd_device_extension *devext = pDevObj->DeviceExtension;
@@ -166,7 +166,7 @@ static int haxm_vm_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 
 		mutex_lock(&kvm->lock);
 		kvm_get_kvm(kvm);
-		/* Г‘Г®Г§Г¤Г Г±ГІ \Device\AEHD_vmX_vcpuY ГЁ \DosDevices\hax_vmXX_vcpuYY */
+		/* Создаст \Device\AEHD_vmX_vcpuY и \DosDevices\hax_vmXX_vcpuYY */
 		r = aehdCreateVMDevice(NULL, kvm->vm_id, vcpu_id, vcpu);
 		if (!NT_SUCCESS(r)) {
 			kvm_put_kvm(kvm);
@@ -188,7 +188,7 @@ static int haxm_vm_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 	case HAX_VM_IOCTL_ALLOC_RAM:
 	case HAX_VM_IOCTL_ADD_RAMBLOCK:
 	case HAX_VM_IOCTL_PROTECT_RAM:
-		/* KVM ГіГЇГ°Г ГўГ«ГїГҐГІ Г±Г«Г®ГІГ Г¬ГЁ ГЇГ Г¬ГїГІГЁ Г­Г ГЇГ°ГїГ¬ГіГѕ Г·ГҐГ°ГҐГ§ SET_RAM / SET_RAM2 */
+		/* KVM управляет слотами памяти напрямую через SET_RAM / SET_RAM2 */
 		return 0;
 
 	case HAX_VM_IOCTL_SET_RAM: {
@@ -225,7 +225,7 @@ static int haxm_vm_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 	}
 }
 
-/* Г‚Г±ГЇГ®Г¬Г®ГЈГ ГІГҐГ«ГјГ­Г»ГҐ ГґГіГ­ГЄГ¶ГЁГЁ ГЄГ®Г­ГўГҐГ°ГІГ Г¶ГЁГЁ Г±ГҐГЈГ¬ГҐГ­ГІГ­Г»Гµ Г°ГҐГЈГЁГ±ГІГ°Г®Гў HAXM <-> KVM */
+/* Вспомогательные функции конвертации сегментных регистров HAXM <-> KVM */
 static void haxm_seg_to_kvm(const struct segment_desc_t *hseg, struct kvm_segment *kseg)
 {
 	kseg->base = hseg->base;
@@ -243,8 +243,8 @@ static void haxm_seg_to_kvm(const struct segment_desc_t *hseg, struct kvm_segmen
 	kseg->padding = 0;
 
 	if (is_amd_cpu()) {
-		/* Г„Г«Гї AMD SVM: Г®ГЎГ»Г·Г­Г»ГҐ Г±ГҐГЈГ¬ГҐГ­ГІГ» (s == 1) Г­ГҐ Г¤Г®Г«Г¦Г­Г» ГЇГ®Г¬ГҐГ·Г ГІГјГ±Гї unusable
-		   ГЇГ°ГЁ Г­ГіГ«ГҐГўГ®Г¬ Г±ГҐГ«ГҐГЄГІГ®Г°ГҐ Гў Real Mode, Г  ГЎГЁГІ Accessed (bit 0 Гў type) Г¤Г®Г«Г¦ГҐГ­ ГЎГ»ГІГј 1 */
+		/* Для AMD SVM: обычные сегменты (s == 1) не должны помечаться unusable
+		   при нулевом селекторе в Real Mode, а бит Accessed (bit 0 в type) должен быть 1 */
 		if (kseg->s) {
 			kseg->unusable = 0;
 			kseg->present = 1;
@@ -252,15 +252,15 @@ static void haxm_seg_to_kvm(const struct segment_desc_t *hseg, struct kvm_segmen
 				kseg->type |= 1;
 		}
 
-		/* Г„Г«Гї Г±ГЁГ±ГІГҐГ¬Г­Г»Гµ Г±ГҐГЈГ¬ГҐГ­ГІГ®Гў (TR / LDT, s == 0): ГҐГ±Г«ГЁ Г±ГҐГ«ГҐГЄГІГ®Г° Г­ГҐ Г­ГіГ«ГҐГўГ®Г© ГЁГ«ГЁ type != 0,
-		   Г±ГЎГ°Г Г±Г»ГўГ ГҐГ¬ unusable, ГЁГ­Г Г·ГҐ AMD SVM ГўГ»Г¤Г Г±ГІ Shutdown (Triple Fault) Гў Protected Mode */
+		/* Для системных сегментов (TR / LDT, s == 0): если селектор не нулевой или type != 0,
+		   сбрасываем unusable, иначе AMD SVM выдаст Shutdown (Triple Fault) в Protected Mode */
 		if (!kseg->s && kseg->type != 0) {
 			kseg->unusable = 0;
 			kseg->present = 1;
 		}
 	} else {
-		/* Г„Г«Гї Intel VMX: Г±Г®ГµГ°Г Г­ГїГҐГ¬ is_null/present ГЄГ ГЄ ГҐГ±ГІГј, Г­Г® ГЈГ Г°Г Г­ГІГЁГ°ГіГҐГ¬ ГЎГЁГІ Accessed
-		   Г¤Г«Гї Г ГЄГІГЁГўГ­Г»Гµ Г±ГҐГЈГ¬ГҐГ­ГІГ®Гў, ГЁГ­Г Г·ГҐ VMENTRY Г®ГІГЄГ«Г®Г­ГЁГІ Г¤ГҐГ±ГЄГ°ГЁГЇГІГ®Г° */
+		/* Для Intel VMX: сохраняем is_null/present как есть, но гарантируем бит Accessed
+		   для активных сегментов, иначе VMENTRY отклонит дескриптор */
 		if (kseg->s && !kseg->unusable && (kseg->type & 1) == 0)
 			kseg->type |= 1;
 	}
@@ -283,7 +283,7 @@ static void kvm_seg_to_haxm(const struct kvm_segment *kseg, struct segment_desc_
 	hseg->is_null = kseg->unusable;
 }
 
-/* Г—ГІГҐГ­ГЁГҐ Г±Г®Г±ГІГ®ГїГ­ГЁГї vCPU (KVM -> HAXM vcpu_state_t) */
+/* Чтение состояния vCPU (KVM -> HAXM vcpu_state_t) */
 static int haxm_get_regs(struct kvm_vcpu *vcpu, struct vcpu_state_t *state)
 {
 	struct kvm_regs kregs;
@@ -350,7 +350,7 @@ static int haxm_get_regs(struct kvm_vcpu *vcpu, struct vcpu_state_t *state)
 	return 0;
 }
 
-/* Г‡Г ГЇГЁГ±Гј Г±Г®Г±ГІГ®ГїГ­ГЁГї vCPU (HAXM vcpu_state_t -> KVM) */
+/* Запись состояния vCPU (HAXM vcpu_state_t -> KVM) */
 static int haxm_set_regs(struct kvm_vcpu *vcpu, const struct vcpu_state_t *state)
 {
 	struct kvm_regs kregs;
@@ -368,7 +368,7 @@ static int haxm_set_regs(struct kvm_vcpu *vcpu, const struct vcpu_state_t *state
 	if (intel)
 		vmx_acquire(vcpu);
 
-	/* 1. Г‘Г­Г Г·Г Г«Г  Г·ГЁГІГ ГҐГ¬ ГІГҐГЄГіГ№ГЁГҐ sregs, Г·ГІГ®ГЎГ» Г±Г®ГµГ°Г Г­ГЁГІГј apic_base ГЁ interrupt_bitmap */
+	/* 1. Сначала читаем текущие sregs, чтобы сохранить apic_base и interrupt_bitmap */
 	r = kvm_arch_vcpu_ioctl_get_sregs(vcpu, &ksregs);
 	if (r) {
 		if (intel)
@@ -399,7 +399,7 @@ static int haxm_set_regs(struct kvm_vcpu *vcpu, const struct vcpu_state_t *state
 	ksregs.cr4 = state->_cr4;
 	ksregs.efer = state->_efer;
 
-	/* 2. ГЏГ°ГЁГ¬ГҐГ­ГїГҐГ¬ sregs ГЏГ…ГђГ‚Г›ГЊГ€, Г·ГІГ®ГЎГ» ГўГЄГ«ГѕГ·ГЁГІГј CR0.PE ГЁ 32-ГЎГЁГІГ­Г»Г© CS Г¤Г® Г§Г ГЇГЁГ±ГЁ 32-ГЎГЁГІГ­Г®ГЈГ® RIP */
+	/* 2. Применяем sregs ПЕРВЫМИ, чтобы включить CR0.PE и 32-битный CS до записи 32-битного RIP */
 	/* only touches what NTVDM actually changed; see x86.c */
 	r = kvm_arch_vcpu_set_sregs_delta(vcpu, &cur, &ksregs);
 	if (r) {
@@ -408,7 +408,7 @@ static int haxm_set_regs(struct kvm_vcpu *vcpu, const struct vcpu_state_t *state
 		return r;
 	}
 
-	/* 3. Г‡Г ГЇГЁГ±Г»ГўГ ГҐГ¬ Г°ГҐГЈГЁГ±ГІГ°Г» Г®ГЎГ№ГҐГЈГ® Г­Г Г§Г­Г Г·ГҐГ­ГЁГї ГЁ 32-ГЎГЁГІГ­Г»Г© RIP */
+	/* 3. Записываем регистры общего назначения и 32-битный RIP */
 	RtlZeroMemory(&kregs, sizeof(kregs));
 	kregs.rax = state->_rax;
 	kregs.rbx = state->_rbx;
@@ -440,7 +440,7 @@ static int haxm_set_regs(struct kvm_vcpu *vcpu, const struct vcpu_state_t *state
 	return r;
 }
 
-/* ГЉГ®Г­Г±ГІГ Г­ГІГ» Г±ГІГ ГІГіГ±Г®Гў ГЁ ГЇГ°ГЁГ·ГЁГ­ ГўГ»ГµГ®Г¤Г  HAXM (ГЁГ§ haxmvm.h) */
+/* Константы статусов и причин выхода HAXM (из haxmvm.h) */
 #define HAX_EXIT_IO             1
 #define HAX_EXIT_MMIO           2
 #define HAX_EXIT_REALMODE       3
@@ -461,7 +461,7 @@ static int haxm_set_regs(struct kvm_vcpu *vcpu, const struct vcpu_state_t *state
 #define VMX_EXIT_INT_EXCEPTION_NMI 0
 #define HAX_EXCEPTION_TYPE         3
 
-/* Г‚Г­ГҐГёГ­ГїГї ГґГіГ­ГЄГ¶ГЁГї ГЁГ§ arch/x86/kvm/svm.c ГЁ memory mapper ГЁГ§ AEHD */
+/* Внешняя функция из arch/x86/kvm/svm.c и memory mapper из AEHD */
 extern void svm_set_haxm_excbmp(struct kvm_vcpu *vcpu, u32 bmp);
 
 /*
@@ -535,7 +535,7 @@ static void haxm_stats_report(struct kvm_vcpu *vcpu, struct haxm_vcpu_stats *st,
 		   TICKS_MS(vs->set_ram_ticks - st->vm_base.set_ram_ticks),
 		   vs->slot_updates - st->vm_base.slot_updates);
 
-	{if (!final && (!vcpu->thread || vcpu->thread == PsGetCurrentThread())) {
+		if (!final && (!vcpu->thread || vcpu->thread == PsGetCurrentThread())) {
 		/*
 		 * Where the guest is: a hang shows as the same CS:EIP every 5 s.
 		 * Called on the vCPU thread between two RUNs, so reading is safe.
@@ -545,6 +545,7 @@ static void haxm_stats_report(struct kvm_vcpu *vcpu, struct haxm_vcpu_stats *st,
 		struct kvm_regs kr;
 		struct kvm_sregs ksr;
 		u8 code[12];
+
 
 		kvm_arch_vcpu_ioctl_get_regs(vcpu, &kr);
 		kvm_arch_vcpu_ioctl_get_sregs(vcpu, &ksr);
@@ -578,7 +579,7 @@ static void haxm_stats_report(struct kvm_vcpu *vcpu, struct haxm_vcpu_stats *st,
 #undef STAT_DELTA
 #undef TICKS_MS
 
-/* ГЏГ®Г«ГіГ·ГЁГІГј ГЁГ«ГЁ Г±Г®Г§Г¤Г ГІГј ГЄГ®Г­ГІГҐГЄГ±ГІ ГІГіГ­Г­ГҐГ«Гї Г¤Г«Гї vCPU */
+/* Получить или создать контекст туннеля для vCPU */
 static struct haxm_vcpu_compat_ctx *haxm_get_vcpu_ctx(struct aehd_device_extension *devext)
 {
 	struct haxm_vcpu_compat_ctx *ctx = devext->HaxmPrivData;
@@ -592,7 +593,7 @@ static struct haxm_vcpu_compat_ctx *haxm_get_vcpu_ctx(struct aehd_device_extensi
 	return ctx;
 }
 
-/* 3. ГЋГЎГ°Г ГЎГ®ГІГ·ГЁГЄ ГіГ°Г®ГўГ­Гї ГўГЁГ°ГІГіГ Г«ГјГ­Г®ГЈГ® ГЇГ°Г®Г¶ГҐГ±Г±Г®Г°Г  (\\.\hax_vm00_vcpu00 / AEHD_DEVICE_VCPU) */
+/* 3. Обработчик уровня виртуального процессора (\\.\hax_vm00_vcpu00 / AEHD_DEVICE_VCPU) */
 static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 {
 	struct aehd_device_extension *devext = pDevObj->DeviceExtension;
@@ -609,7 +610,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 	if (!ctx)
 		return -ENOMEM;
 
-// Г¤Г«Гї Г®ГІГ«Г Г¤ГЄГЁ
+// для отладки
 #ifndef RELEASE
 	static int run_seq = 0;
 
@@ -670,7 +671,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 
 	case HAX_VCPU_GET_REGS: {
 		struct vcpu_state_t state;
-// Г¤Г«Гї Г®ГІГ«Г Г¤ГЄГЁ		
+// для отладки		
 #ifndef RELEASE
 		static int get_regs_cnt = 0;
 #endif
@@ -678,7 +679,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		r = haxm_get_regs(vcpu, &state);
 		if (r)
 			return r;
-// Г¤Г«Гї Г®ГІГ«Г Г¤ГЄГЁ
+// для отладки
 #ifndef RELEASE
 		if (get_regs_cnt < 5) {
 			get_regs_cnt++;
@@ -693,7 +694,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 	case HAX_VCPU_SET_REGS: {
 		struct vcpu_state_t *state = (struct vcpu_state_t *)pin;
 		
-// Г¤Г«Гї Г®ГІГ«Г Г¤ГЄГЁ
+// для отладки
 #ifndef RELEASE
 		static int set_regs_cnt = 0;
 		if (set_regs_cnt < 5) {
@@ -822,7 +823,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 		ctx->stats.exit[tun->_exit_status < HAXM_STATS_NR_EXIT ? tun->_exit_status : 0]++;
 		haxm_stats_report(vcpu, &ctx->stats, false);
 
-		/* 1. Г…Г±Г«ГЁ ГЇГ°ГҐГ¤Г»Г¤ГіГ№ГЁГ© ГўГ»ГµГ®Г¤ ГЎГ»Г« Г·ГІГҐГ­ГЁГҐГ¬ ГЁГ§ ГЇГ®Г°ГІГ  (IN), ГўГ®Г§ГўГ°Г Г№Г ГҐГ¬ Г¤Г Г­Г­Г»ГҐ Гў KVM */
+		/* 1. Если предыдущий выход был чтением из порта (IN), возвращаем данные в KVM */
 		if (tun->_exit_status == HAX_EXIT_IO && tun->io._direction == 1) {
 			uint32_t bytes = (uint32_t)tun->io._size * (uint32_t)tun->io._count;
 			if (bytes > PAGE_SIZE)
@@ -831,9 +832,9 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 				      ctx->io_buffer, bytes);
 		}
 
-		/* 2. Г…Г±Г«ГЁ ГЇГ°ГҐГ¤Г»Г¤ГіГ№ГЁГ© ГўГ»ГµГ®Г¤ ГЎГ»Г« Г·ГІГҐГ­ГЁГҐГ¬ ГЁГ§ MMIO (direction == 0),
-		 * ГўГ®Г§ГўГ°Г Г№Г ГҐГ¬ ГЇГ°Г®Г·ГЁГІГ Г­Г­Г®ГҐ ntvdm.exe Г§Г­Г Г·ГҐГ­ГЁГҐ ГЁГ§ fastmmio->value Г®ГЎГ°Г ГІГ­Г® Гў krun->mmio.data,
-		 * Г·ГІГ®ГЎГ» KVM Г§Г ГўГҐГ°ГёГЁГ« ГЁГ­Г±ГІГ°ГіГЄГ¶ГЁГѕ Г·ГІГҐГ­ГЁГї ГЁ Г±Г¤ГўГЁГ­ГіГ« RIP! */
+		/* 2. Если предыдущий выход был чтением из MMIO (direction == 0),
+		 * возвращаем прочитанное ntvdm.exe значение из fastmmio->value обратно в krun->mmio.data,
+		 * чтобы KVM завершил инструкцию чтения и сдвинул RIP! */
 		if (tun->_exit_status == HAX_EXIT_FAST_MMIO) {
 			struct hax_fastmmio *fmmio = (struct hax_fastmmio *)ctx->io_buffer;
 			if (fmmio->direction == 0 && krun->mmio.len <= 8) {
@@ -866,7 +867,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 			return 0;
 		}
 		if (r < 0) {
-// Г®ГІГ«Г Г¤ГЄГ 
+// отладка
 #ifndef RELEASE
 			DbgPrint("HAX_RUN ERR: r=%d\n", r);
 #endif
@@ -1056,7 +1057,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 
 		}
 		
-// Г¤Г«Гї Г®ГІГ«Г Г¤ГЄГЁ
+// для отладки
 #ifndef RELEASE
 		if (ex_trace_cnt >= 50 && ex_trace_cnt <= 62) {
 			DbgPrint("POST50_RUN: hax_status=%d port=0x%x dir=%u val=0x%x ready=%d req_win=%d\n",
@@ -1089,7 +1090,7 @@ static int haxm_vcpu_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 	}
 }
 
-/* ГѓГ«Г ГўГ­Г Гї ГІГ®Г·ГЄГ  ГўГµГ®Г¤Г  ГЁГ§ aehdDeviceControl (aehd_main.c) */
+/* Главная точка входа из aehdDeviceControl (aehd_main.c) */
 int haxm_compat_ioctl(PDEVICE_OBJECT pDevObj, PIRP pIrp, ULONG ioctl)
 {
 	struct aehd_device_extension *pDevExt = pDevObj->DeviceExtension;
@@ -1124,8 +1125,8 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 	u32 mem_flags = (flags & HAX_RAM_INFO_ROM) ? AEHD_MEM_READONLY : 0;
 	struct haxm_high_slot *hs = kvm->haxm.high_slots;
 
-	/* Г…Г±Г«ГЁ ГЇГ°ГЁГёВёГ« ГІГ®Г·ГҐГ·Г­Г»Г© Г§Г ГЇГ°Г®Г± ГўГ­ГіГІГ°ГЁ 0..640 ГЉГЃ (Г­Г ГЇГ°ГЁГ¬ГҐГ°, EMS-Г®ГЄГ­Г® Г«Г®Г Г¤ГҐГ°Г  Draft_l.exe Г­Г  0x40000),
-	 * ГЇГҐГ°ГҐГўГ®Г¤ГЁГ¬ Г­ГЁГ¦Г­ГѕГѕ ГЇГ Г¬ГїГІГј Гў ГЇГ®Г±ГІГ°Г Г­ГЁГ·Г­Г»Г© Г°ГҐГ¦ГЁГ¬ */
+	/* Если пришёл точечный запрос внутри 0..640 КБ (например, EMS-окно лоадера Draft_l.exe на 0x40000),
+	 * переводим нижнюю память в постраничный режим */
 	if (!kvm->haxm.low_ram_split && pa_start > 0 && pa_start < 0xA0000ULL) {
 		u32 s;
 		RtlZeroMemory(&region, sizeof(region));
@@ -1145,8 +1146,8 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 	}
 
 	if (!kvm->haxm.low_ram_split) {
-		/* ГђГ…Г†Г€ГЊ ГЏГЋ Г“ГЊГЋГ‹Г—ГЂГЌГ€Гћ (1-Гў-1 ГЄГ ГЄ Гў Г°Г ГЎГ®Г·ГҐГ© ГўГҐГ°Г±ГЁГЁ Г®ГІ 23.12):
-		 * 1. ГЃГ Г§Г®ГўГ»ГҐ 640 ГЉГЃ (0x00000000..0x0009FFFF) Г®Г¤Г­ГЁГ¬ Г±ГЇГ«Г®ГёГ­Г»Г¬ Г±Г«Г®ГІГ®Г¬ 0 */
+		/* РЕЖИМ ПО УМОЛЧАНИЮ (1-в-1 как в рабочей версии от 23.12):
+		 * 1. Базовые 640 КБ (0x00000000..0x0009FFFF) одним сплошным слотом 0 */
 		if (pa_start == 0 && size >= 0xA0000ULL) {
 			RtlZeroMemory(&region, sizeof(region));
 			region.slot = 0;
@@ -1169,7 +1170,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 			offset = 0xA0000ULL;
 		}
 
-		/* 2. ГЋГЎГ«Г Г±ГІГј 0x000A0000..0x001FFFFF (ГўГЁГ¤ГҐГ®ГЇГ Г¬ГїГІГј, BIOS, UMB, HMA): Г±Г«Г®ГІГ» 1..352 ГЇГ® 4 ГЉГЃ */
+		/* 2. Область 0x000A0000..0x001FFFFF (видеопамять, BIOS, UMB, HMA): слоты 1..352 по 4 КБ */
 		while (offset < size && (pa_start + offset) < 0x200000ULL) {
 			u64 cur_pa = pa_start + offset;
 			u32 slot_id = 1 + (u32)((cur_pa - 0xA0000ULL) >> 12);
@@ -1196,7 +1197,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 			offset += 0x1000ULL;
 		}
 	} else {
-		/* ГЏГЋГ‘Г’ГђГЂГЌГ€Г—ГЌГ›Г‰ ГђГ…Г†Г€ГЊ Г„Г‹Гџ Г‹ГЋГЂГ„Г…ГђГЂ EMS (0x00000000..0x0019FFFF -> Г±Г«Г®ГІГ» 0..415) */
+		/* ПОСТРАНИЧНЫЙ РЕЖИМ ДЛЯ ЛОАДЕРА EMS (0x00000000..0x0019FFFF -> слоты 0..415) */
 		while (offset < size && (pa_start + offset) < 0x1A0000ULL) {
 			u64 cur_pa = pa_start + offset;
 			u32 slot_id = (u32)(cur_pa >> 12);
@@ -1224,7 +1225,7 @@ static int hax_set_ram_helper(struct kvm *kvm, u64 pa_start, u64 size, u64 va, u
 		}
 	}
 
-	/* 3. ГЋГЎГ«Г Г±ГІГЁ Г®ГІ 0x00200000 (2 ГЊГЃ) ГЁ ГўГ»ГёГҐ: Г±Г«Г®ГІГ» 416..508 Г± Г°Г Г±Г№ГҐГЇГ«ГҐГ­ГЁГҐГ¬ */
+	/* 3. Области от 0x00200000 (2 МБ) и выше: слоты 416..508 с расщеплением */
 	if (offset < size) {
 		u64 rem_pa = pa_start + offset;
 		u64 rem_size = ((size - offset) + 0xFFFULL) & ~0xFFFULL;
