@@ -1,0 +1,65 @@
+;-------------------------------------------------------------------------
+; aehd_ntvdm.inf -- AEHD-NTVDM: HAXM-compatible hypervisor driver for
+;                   NTVDMx64 (AMD SVM and Intel VMX)
+;
+; Installs aehd_ntvdm.sys as the kernel service "IntelHaxmNtvdm" - the
+; service name NTVDMx64's HAXM backend looks for - so it takes the place
+; of Intel HAXM (if that is installed under the same name, it is replaced).
+; Keep this file next to aehd_ntvdm.sys.
+;
+; Install (elevated):
+;   right-click aehd_ntvdm.inf -> Install, or
+;   rundll32 setupapi.dll,InstallHinfSection DefaultInstall 132 .\aehd_ntvdm.inf
+;   then reboot or run: sc start IntelHaxmNtvdm
+;
+; Uninstall (elevated):
+;   sc stop IntelHaxmNtvdm
+;   rundll32 setupapi.dll,InstallHinfSection DefaultUninstall 132 .\aehd_ntvdm.inf
+;
+; Test-signed builds load only with test signing enabled (Secure Boot off):
+;   bcdedit /set testsigning on   (reboot)
+;-------------------------------------------------------------------------
+[Version]
+ Signature   = "$Windows NT$"
+ Class       = System
+ ClassGUID   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+ Provider    = %Provider%
+ DriverVer   = 12/27/2026,2.1.0.0
+ PnpLockdown = 1
+
+[DefaultInstall]
+ CopyFiles   = AEHD.Files
+
+[DefaultInstall.Services]
+ AddService  = IntelHaxmNtvdm,0,AEHD.Service
+
+[DefaultUninstall]
+ DelFiles    = AEHD.Files
+
+[DefaultUninstall.Services]
+ DelService  = IntelHaxmNtvdm,0x200     ; SPSVCINST_STOPSERVICE
+
+[SourceDisksNames]
+ 1 = %DiskName%
+
+[SourceDisksFiles]
+ aehd_ntvdm.sys = 1
+
+[DestinationDirs]
+ DefaultDestDir = 12                    ; %windir%\System32\drivers
+
+[AEHD.Files]
+ aehd_ntvdm.sys
+
+[AEHD.Service]
+ DisplayName    = %ServiceDesc%
+ Description    = %ServiceDesc%
+ ServiceType    = 1                     ; SERVICE_KERNEL_DRIVER
+ StartType      = 2                     ; SERVICE_AUTO_START
+ ErrorControl   = 1                     ; SERVICE_ERROR_NORMAL
+ ServiceBinary  = %12%\aehd_ntvdm.sys
+
+[Strings]
+ Provider    = "AEHD-NTVDM"
+ ServiceDesc = "AEHD-NTVDM hypervisor driver (HAXM-compatible) for NTVDMx64"
+ DiskName    = "AEHD-NTVDM installation files"

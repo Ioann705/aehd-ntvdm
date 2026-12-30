@@ -300,6 +300,31 @@ struct kvm_memslots {
 	int used_slots;
 };
 
+/*
+ * Per-VM state of the HAXM compatibility layer (haxm_compat.c).  Kept in
+ * struct kvm so it is zeroed on VM creation and goes away with the VM.
+ */
+#define HAXM_MAX_HIGH_SLOTS 93
+struct haxm_high_slot {
+	bool used;
+	u32 flags;
+	u64 pa;
+	u64 size;
+	u64 va;
+};
+
+struct haxm_vm_stats {
+	u64 set_ram_calls;	/* SET_RAM / SET_RAM2 ioctls */
+	u64 set_ram_ticks;	/* QPC ticks spent in them */
+	u64 slot_updates;	/* kvm_vm_ioctl_set_memory_region() calls */
+};
+
+struct haxm_vm_compat {
+	bool low_ram_split;
+	struct haxm_vm_stats stats;
+	struct haxm_high_slot high_slots[HAXM_MAX_HIGH_SLOTS];
+};
+
 struct kvm {
 	spinlock_t mmu_lock;
 	struct mutex slots_lock;
@@ -333,6 +358,9 @@ struct kvm {
 	long tlbs_dirty;
 	struct srcu_struct srcu;
 	struct srcu_struct irq_srcu;
+
+	/* serialized by kvm->lock */
+	struct haxm_vm_compat haxm;
 };
 
 #define kvm_err(fmt, ...) \

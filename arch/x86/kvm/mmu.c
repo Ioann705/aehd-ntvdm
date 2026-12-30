@@ -4415,6 +4415,31 @@ void kvm_zap_gfn_range(struct kvm *kvm, gfn_t gfn_start, gfn_t gfn_end)
 	spin_unlock(&kvm->mmu_lock);
 }
 
+/*
+ * Drop the SPTEs of a memslot that is being deleted or moved.
+ *
+ * With TDP (NPT/EPT) every guest-physical mapping of the slot is a leaf
+ * SPTE reachable through the slot's rmaps (AEHD maps 4K pages only), so
+ * zapping those and flushing the TLBs is sufficient.  Zapping all pages
+ * instead forces the guest to re-fault its entire working set after every
+ * memslot change, which is expensive for users that remap small ranges
+ * often (the HAXM compatibility layer does this for VGA/EMS windows).
+ *
+ * Shadow paging keeps the zap-all: shadow pages for guest page tables that
+ * live in the slot are not covered by the leaf rmaps.
+ */
+void kvm_mmu_zap_memslot(struct kvm *kvm, struct kvm_memory_slot *slot)
+{
+	if (!tdp_enabled) {
+		kvm_mmu_invalidate_zap_all_pages(kvm);
+		return;
+	}
+
+	spin_lock(&kvm->mmu_lock);
+	slot_handle_all_level(kvm, slot, kvm_zap_rmapp, true);
+	spin_unlock(&kvm->mmu_lock);
+}
+
 static bool slot_rmap_write_protect(struct kvm *kvm,
 				    struct kvm_rmap_head *rmap_head)
 {

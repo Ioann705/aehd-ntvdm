@@ -373,6 +373,10 @@ struct kvm_vcpu_arch {
 	u32 regs_dirty;
 
 	u32 haxm_excbmp;
+	/* HAXM ioctl client (tunnel set up): host interrupts end RUN */
+	bool haxm_mode;
+	/* HAXM mmio_done_exit: stop once the serviced MMIO insn is finished */
+	bool haxm_mmio_done;
 	u32 haxm_last_err;
 
 	size_t cr0;
@@ -889,6 +893,7 @@ int kvm_set_msr(struct kvm_vcpu *vcpu, struct msr_data *msr);
 struct x86_emulate_ctxt;
 
 int kvm_fast_pio_out(struct kvm_vcpu *vcpu, int size, unsigned short port);
+int kvm_fast_pio_in(struct kvm_vcpu *vcpu, int size, unsigned short port);
 void kvm_emulate_cpuid(struct kvm_vcpu *vcpu);
 int kvm_emulate_halt(struct kvm_vcpu *vcpu);
 int kvm_vcpu_halt(struct kvm_vcpu *vcpu);

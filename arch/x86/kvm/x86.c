@@ -2961,16 +2961,23 @@ emul_write:
 
 static int kernel_pio(struct kvm_vcpu *vcpu, void *pd)
 {
-	/* TODO: String I/O for in kernel device */
-	int r;
+	/* string I/O: all elements go to the same port, hence the same device */
+	u8 *p = pd;
+	unsigned int i;
+	int r = 0;
 
-	if (vcpu->arch.pio.in)
-		r = kvm_io_bus_read(vcpu, AEHD_PIO_BUS, vcpu->arch.pio.port,
-				    vcpu->arch.pio.size, pd);
-	else
-		r = kvm_io_bus_write(vcpu, AEHD_PIO_BUS,
-				     vcpu->arch.pio.port, vcpu->arch.pio.size,
-				     pd);
+	for (i = 0; i < vcpu->arch.pio.count; i++) {
+		if (vcpu->arch.pio.in)
+			r = kvm_io_bus_read(vcpu, AEHD_PIO_BUS, vcpu->arch.pio.port,
+					    vcpu->arch.pio.size, p);
+		else
+			r = kvm_io_bus_write(vcpu, AEHD_PIO_BUS,
+					     vcpu->arch.pio.port, vcpu->arch.pio.size,
+					     p);
+		if (r)
+			break;
+		p += vcpu->arch.pio.size;
+	}
 	return r;
 }
 
@@ -3694,6 +3701,89 @@ static bool kvm_vcpu_check_breakpoint(struct kvm_vcpu *vcpu, int *r)
 	return false;
 }
 
+/*
+ * HAXM compat (NTVDM): batch a whole REP STOS/MOVS whose destination is
+ * MMIO - in practice the EGA/VGA window while NTVDM traps it for planar
+ * modes - into one exit, as Intel HAXM's HAX_EXIT_STRING_MMIO does, instead
+ * of one exit per element. The instruction is retired here (RDI/RSI
+ * advanced, RCX = 0, RIP past it); user space replays the elements through
+ * its device model from the descriptor in kvm_run. Only without paging, so
+ * linear == physical. Returns false to fall back to normal emulation.
+ */
+static bool haxm_try_string_mmio(struct kvm_vcpu *vcpu, struct x86_emulate_ctxt *ctxt)
+{
+	struct kvm_run *run = vcpu->run;
+	u64 amask, vmask, cx, di, si = 0, dst, src = 0, span, lo, hi, gfn;
+	s64 delta;
+	int esz, step, movs;
+
+	if (!vcpu->arch.haxm_mode || !ctxt->rep_prefix || ctxt->opcode_len != 1)
+		return false;
+	switch (ctxt->b) {
+	case 0xaa: case 0xab: movs = 0; break;
+	case 0xa4: case 0xa5: movs = 1; break;
+	default: return false;
+	}
+	if (ctxt->mode == X86EMUL_MODE_PROT64 || kvm_read_cr0_bits(vcpu, X86_CR0_PG))
+		return false;
+	if (ctxt->ad_bytes != 2 && ctxt->ad_bytes != 4)
+		return false;
+	esz = (ctxt->b & 1) ? ctxt->op_bytes : 1;
+	if (esz != 1 && esz != 2 && esz != 4)
+		return false;
+	amask = (ctxt->ad_bytes == 2) ? 0xffffULL : 0xffffffffULL;
+	cx = kvm_register_read(vcpu, VCPU_REGS_RCX) & amask;
+	if (cx < 2)
+		return false;
+	step = (kvm_get_rflags(vcpu) & X86_EFLAGS_DF) ? -esz : esz;
+	span = (cx - 1) * (u64)esz;
+
+	/* destination: ES:DI, must not wrap DI, below 1 MB + HMA, no memslot */
+	di = kvm_register_read(vcpu, VCPU_REGS_RDI) & amask;
+	if (step > 0 ? di + span + esz > amask + 1 : span > di)
+		return false;
+	dst = get_segment_base(vcpu, VCPU_SREG_ES) + di;
+	lo = (step > 0) ? dst : dst - span;
+	hi = lo + span + esz;
+	if (hi > 0x110000ULL)
+		return false;
+	for (gfn = lo >> PAGE_SHIFT; gfn <= (hi - 1) >> PAGE_SHIFT; gfn++)
+		if (kvm_vcpu_gfn_to_memslot(vcpu, gfn))
+			return false;
+
+	if (movs) {
+		/* source: DS (or the override):SI, any guest memory */
+		si = kvm_register_read(vcpu, VCPU_REGS_RSI) & amask;
+		if (step > 0 ? si + span + esz > amask + 1 : span > si)
+			return false;
+		src = get_segment_base(vcpu, ctxt->seg_override) + si;
+	}
+
+	run->haxm_string_mmio.op = (u8)movs;
+	run->haxm_string_mmio.size = (u8)esz;
+	run->haxm_string_mmio.df = step < 0;
+	run->haxm_string_mmio.pad = 0;
+	run->haxm_string_mmio.count = (u32)cx;
+	run->haxm_string_mmio.dst_gpa = dst;
+	run->haxm_string_mmio.src_gpa = src;
+	vmask = (esz == 1) ? 0xffULL : (esz == 2) ? 0xffffULL : 0xffffffffULL;
+	run->haxm_string_mmio.value = movs ? 0 : (kvm_register_read(vcpu, VCPU_REGS_RAX) & vmask);
+
+	delta = (s64)cx * step;
+	kvm_register_write(vcpu, VCPU_REGS_RDI,
+			   (kvm_register_read(vcpu, VCPU_REGS_RDI) & ~amask) |
+			   ((u64)((s64)di + delta) & amask));
+	if (movs)
+		kvm_register_write(vcpu, VCPU_REGS_RSI,
+				   (kvm_register_read(vcpu, VCPU_REGS_RSI) & ~amask) |
+				   ((u64)((s64)si + delta) & amask));
+	kvm_register_write(vcpu, VCPU_REGS_RCX,
+			   kvm_register_read(vcpu, VCPU_REGS_RCX) & ~amask);
+	kvm_rip_write(vcpu, ctxt->_eip);
+	run->exit_reason = AEHD_EXIT_HAXM_STRING_MMIO;
+	return true;
+}
+
 int x86_emulate_instruction(struct kvm_vcpu *vcpu,
 			    size_t cr2,
 			    int emulation_type,
@@ -3744,6 +3834,9 @@ int x86_emulate_instruction(struct kvm_vcpu *vcpu,
 				return EMULATE_FAIL;
 			return handle_emulation_failure(vcpu);
 		}
+		if (!(emulation_type & (EMULTYPE_TRAP_UD | EMULTYPE_SKIP)) &&
+		    haxm_try_string_mmio(vcpu, ctxt))
+			return EMULATE_USER_EXIT;
 	}
 
 	if (emulation_type & EMULTYPE_SKIP) {
@@ -3835,6 +3928,44 @@ int kvm_fast_pio_out(struct kvm_vcpu *vcpu, int size, unsigned short port)
 	/* do not return to emulator after return from userspace */
 	vcpu->arch.pio.count = 0;
 	return ret;
+}
+
+/*
+ * Non-string IN without the instruction emulator (backport of Linux 4.11
+ * "kvm: x86: Add support to fast-path IN instructions"): the exit handler
+ * has already skipped the instruction, the data lands in RAX here or, after
+ * a trip to user space, in complete_fast_pio_in().  Emulating every IN cost
+ * a guest instruction fetch + decode per port read (DOS retrace polling).
+ */
+static int complete_fast_pio_in(struct kvm_vcpu *vcpu)
+{
+	size_t val;
+
+	/* For size less than 4 we merge, else we zero extend */
+	val = (vcpu->arch.pio.size < 4) ? kvm_register_read(vcpu, VCPU_REGS_RAX)
+					: 0;
+	/* pio.count == 1: copies the data user space delivered */
+	emulator_pio_in_emulated(&vcpu->arch.emulate_ctxt, vcpu->arch.pio.size,
+				 vcpu->arch.pio.port, &val, 1);
+	kvm_register_write(vcpu, VCPU_REGS_RAX, val);
+	return 1;
+}
+
+int kvm_fast_pio_in(struct kvm_vcpu *vcpu, int size, unsigned short port)
+{
+	size_t val;
+	int ret;
+
+	/* For size less than 4 we merge, else we zero extend */
+	val = (size < 4) ? kvm_register_read(vcpu, VCPU_REGS_RAX) : 0;
+	ret = emulator_pio_in_emulated(&vcpu->arch.emulate_ctxt, size, port,
+				       &val, 1);
+	if (ret) {
+		kvm_register_write(vcpu, VCPU_REGS_RAX, val);
+		return ret;
+	}
+	vcpu->arch.complete_userspace_io = complete_fast_pio_in;
+	return 0;
 }
 
 static DEFINE_PER_CPU(struct kvm_vcpu *, current_vcpu);
@@ -4600,7 +4731,13 @@ static int vcpu_enter_guest(struct kvm_vcpu *vcpu)
 	 */
 	smp_mb();
 
-	if (vcpu->mode == EXITING_GUEST_MODE || vcpu->requests) {
+	/*
+	 * user_event_pending (HAXM KICKOFF, run timer) is set before the kick
+	 * and only IPIs a vCPU already IN_GUEST_MODE: test it after the barrier
+	 * above so a kick landing just before VMRUN is not lost.
+	 */
+	if (vcpu->mode == EXITING_GUEST_MODE || vcpu->requests ||
+	    *(volatile u8 *)&vcpu->run->user_event_pending) {
 		vcpu->mode = OUTSIDE_GUEST_MODE;
 		smp_wmb();
 		local_irq_enable();
@@ -4876,8 +5013,31 @@ int kvm_arch_vcpu_ioctl_run(struct kvm_vcpu *vcpu, struct kvm_run *kvm_run)
 		r = cui(vcpu);
 		if (r <= 0)
 			goto out;
-	} else
+		/*
+		 * HAXM mmio_done_exit: the instruction user space serviced is
+		 * now finished; hand the post-instruction state back instead of
+		 * entering the guest (NTVDM continues VRAM loops itself).
+		 */
+		if (vcpu->arch.haxm_mmio_done) {
+			vcpu->arch.haxm_mmio_done = false;
+			kvm_run->exit_reason = AEHD_EXIT_HAXM_MMIO_DONE;
+			r = 0;
+			goto out;
+		}
+	} else {
 		WARN_ON(vcpu->arch.pio.count || vcpu->mmio_needed);
+		/*
+		 * HAXM mmio_done_exit after an OUT: the exit handler already
+		 * finished the instruction, nothing to complete.
+		 */
+		if (vcpu->arch.haxm_mmio_done) {
+			vcpu->arch.haxm_mmio_done = false;
+			kvm_run->exit_reason = AEHD_EXIT_HAXM_MMIO_DONE;
+			r = 0;
+			goto out;
+		}
+	}
+	vcpu->arch.haxm_mmio_done = false;
 
 	r = vcpu_run(vcpu);
 
@@ -5049,6 +5209,70 @@ int kvm_task_switch(struct kvm_vcpu *vcpu, u16 tss_selector, int idt_index,
 	kvm_set_rflags(vcpu, ctxt->eflags);
 	kvm_make_request(AEHD_REQ_EVENT, vcpu);
 	return EMULATE_DONE;
+}
+
+static bool kvm_segment_equal(const struct kvm_segment *a,
+			      const struct kvm_segment *b)
+{
+	return a->base == b->base && a->limit == b->limit &&
+	       a->selector == b->selector && a->type == b->type &&
+	       a->present == b->present && a->dpl == b->dpl &&
+	       a->db == b->db && a->s == b->s && a->l == b->l &&
+	       a->g == b->g && a->avl == b->avl && a->unusable == b->unusable;
+}
+
+int kvm_arch_vcpu_ioctl_set_sregs(struct kvm_vcpu *vcpu,
+				  struct kvm_sregs *sregs);
+
+/*
+ * Set sregs when the caller already holds the current state @cur (from
+ * kvm_arch_vcpu_ioctl_get_sregs()).  Callers that write the whole register
+ * file back after every exit - the HAXM compatibility layer does so for
+ * each exit NTVDM handles - usually change no control state at all and at
+ * most a few segment registers.  If control registers, EFER, APIC base,
+ * descriptor tables are unchanged and no interrupt is to be queued, only
+ * write CR2 and the segments that differ, exactly as the full version
+ * would; anything else takes the full kvm_arch_vcpu_ioctl_set_sregs().
+ */
+int kvm_arch_vcpu_set_sregs_delta(struct kvm_vcpu *vcpu,
+				  const struct kvm_sregs *cur,
+				  struct kvm_sregs *sregs)
+{
+	static const int seg_id[8] = {
+		VCPU_SREG_CS, VCPU_SREG_DS, VCPU_SREG_ES, VCPU_SREG_FS,
+		VCPU_SREG_GS, VCPU_SREG_SS, VCPU_SREG_TR, VCPU_SREG_LDTR
+	};
+	const struct kvm_segment *old[8] = {
+		&cur->cs, &cur->ds, &cur->es, &cur->fs,
+		&cur->gs, &cur->ss, &cur->tr, &cur->ldt
+	};
+	struct kvm_segment *new[8] = {
+		&sregs->cs, &sregs->ds, &sregs->es, &sregs->fs,
+		&sregs->gs, &sregs->ss, &sregs->tr, &sregs->ldt
+	};
+	bool changed = false;
+	int i;
+
+	if (sregs->cr0 != cur->cr0 || sregs->cr3 != cur->cr3 ||
+	    sregs->cr4 != cur->cr4 || sregs->cr8 != cur->cr8 ||
+	    sregs->efer != cur->efer || sregs->apic_base != cur->apic_base ||
+	    sregs->gdt.base != cur->gdt.base || sregs->gdt.limit != cur->gdt.limit ||
+	    sregs->idt.base != cur->idt.base || sregs->idt.limit != cur->idt.limit)
+		return kvm_arch_vcpu_ioctl_set_sregs(vcpu, sregs);
+	for (i = 0; i < ARRAY_SIZE(sregs->interrupt_bitmap); i++)
+		if (sregs->interrupt_bitmap[i])
+			return kvm_arch_vcpu_ioctl_set_sregs(vcpu, sregs);
+
+	vcpu->arch.cr2 = sregs->cr2;
+	for (i = 0; i < 8; i++) {
+		if (kvm_segment_equal(old[i], new[i]))
+			continue;
+		kvm_set_segment(vcpu, new[i], seg_id[i]);
+		changed = true;
+	}
+	if (changed)
+		kvm_make_request(AEHD_REQ_EVENT, vcpu);
+	return 0;
 }
 
 int kvm_arch_vcpu_ioctl_set_sregs(struct kvm_vcpu *vcpu,
@@ -5806,7 +6030,7 @@ void kvm_arch_flush_shadow_all(struct kvm *kvm)
 void kvm_arch_flush_shadow_memslot(struct kvm *kvm,
 				   struct kvm_memory_slot *slot)
 {
-	kvm_mmu_invalidate_zap_all_pages(kvm);
+	kvm_mmu_zap_memslot(kvm, slot);
 }
 
 static inline bool kvm_vcpu_has_events(struct kvm_vcpu *vcpu)

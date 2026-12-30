@@ -277,6 +277,10 @@ fail:
 
 void kvm_vcpu_uninit(struct kvm_vcpu *vcpu)
 {
+	/* the periodic run timer's DPC writes vcpu->run */
+	KeCancelTimer(&vcpu->run_timer);
+	KeFlushQueuedDpcs();
+
 	kvm_arch_vcpu_uninit(vcpu);
 	if (vcpu->run_userva)
 		__vm_munmap(vcpu->run_userva, 2 * PAGE_SIZE, false);
@@ -1871,16 +1875,17 @@ NTSTATUS kvm_vcpu_fast_ioctl_run(PDEVICE_OBJECT pDevObj)
 				NULL,
 				KernelMode,
 				NULL);
+		/* vcpu_run has to return to user space periodically otherwise
+		 * vcpu thread could hang when process terminates.  A periodic
+		 * timer armed once per vcpu thread does that without three
+		 * timer table operations on every RUN; if it fires while the
+		 * thread is in user space, the next run merely returns early.
+		 * Cancelled in kvm_vcpu_uninit().
+		 */
+		KeSetTimerEx(&vcpu->run_timer, expire, 1000, &vcpu->run_timer_dpc);
 	}
-	/* vcpu_run has to return to user space periodically otherwise
-	 * vcpu thread could hang when process terminates.
-	 */
-	KeSetTimer(&vcpu->run_timer, expire, &vcpu->run_timer_dpc);
 
 	r = kvm_arch_vcpu_ioctl_run(vcpu, vcpu->run);
-
-	KeCancelTimer(&vcpu->run_timer);
-	KeInitializeTimer(&vcpu->run_timer);
 
 	return r;
 }

@@ -165,6 +165,12 @@ struct hax_tunnel {
         } nmi;
     };
     uint64_t apic_base;
+    /* HAX_CAP_MMIO_DONE_EXIT: set by user space when it has serviced a
+     * HAX_EXIT_FAST_MMIO; the next run finishes that instruction and returns
+     * HAX_EXIT_MMIO_DONE instead of entering the guest.  Cleared by the
+     * kernel.  (Same layout as the NTVDM HAXM driver.) */
+    uint32_t mmio_done_exit;
+    uint32_t pad1;
 } PACKED;
 #pragma pack(pop)
 
@@ -206,6 +212,7 @@ struct hax_string_mmio {
     uint64_t src_gpa;   // first source GPA (DS:SI) -- MOVS only
     uint64_t value;     // fill value AL/AX/EAX -- STOS only
 } PACKED;
+
 struct hax_module_version {
     uint32_t compat_version;
     uint32_t cur_version;
@@ -233,6 +240,10 @@ struct hax_module_version {
 // FAULTISMMIO as INVALIDUVA -> NULL block -> kernel crash, so user mode MUST
 // check this bit before using FAULTISMMIO.
 #define HAX_CAP_RAM_FAULTISMMIO    (1 << 10)
+// hax_tunnel.mmio_done_exit / HAX_EXIT_MMIO_DONE are supported.
+#define HAX_CAP_MMIO_DONE_EXIT     (1 << 11)
+/* mmio_done_exit is also honoured after a non-string HAX_EXIT_IO */
+#define HAX_CAP_IO_DONE_EXIT       (1 << 12)
 
 struct hax_capabilityinfo {
     /*

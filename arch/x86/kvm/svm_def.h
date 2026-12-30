@@ -141,6 +141,7 @@ struct vcpu_svm {
 	size_t vmcb_pa;
 	struct svm_cpu_data *svm_data;
 	uint64_t asid_generation;
+	int last_cpu;		/* CPU of the previous VMRUN, -1 = none */
 	uint64_t sysenter_esp;
 	uint64_t sysenter_eip;
 	uint64_t tsc_aux;
