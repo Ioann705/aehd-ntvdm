@@ -983,13 +983,19 @@ static void init_vmcb(struct vcpu_svm *svm)
 		/* Setup VMCB for Nested Paging */
 		control->nested_ctl = 1;
 		clr_intercept(svm, INTERCEPT_INVLPG);
+		clr_intercept(svm, INTERCEPT_SELECTIVE_CR0);
 		clr_exception_intercept(svm, PF_VECTOR);
+		clr_cr_intercept(svm, INTERCEPT_CR0_READ);
+		clr_cr_intercept(svm, INTERCEPT_CR0_WRITE);
 		clr_cr_intercept(svm, INTERCEPT_CR3_READ);
 		clr_cr_intercept(svm, INTERCEPT_CR3_WRITE);
+		clr_cr_intercept(svm, INTERCEPT_CR4_READ);
+		clr_cr_intercept(svm, INTERCEPT_CR4_WRITE);
 		save->g_pat = svm->vcpu.arch.pat;
 		save->cr3 = 0;
 		save->cr4 = 0;
 	}
+
 	svm->asid_generation = 0;
 	svm->last_cpu = -1;
 
@@ -998,6 +1004,8 @@ static void init_vmcb(struct vcpu_svm *svm)
 
 	if (avic)
 		avic_init_vmcb(svm);
+
+	svm_set_haxm_excbmp(&svm->vcpu, svm->vcpu.arch.haxm_excbmp);
 
 	mark_all_dirty(svm->vmcb);
 
@@ -1587,6 +1595,12 @@ static void update_cr0_intercept(struct vcpu_svm *svm)
 
 	mark_dirty(svm->vmcb, VMCB_CR);
 
+	if (npt_enabled) {
+		clr_cr_intercept(svm, INTERCEPT_CR0_READ);
+		clr_cr_intercept(svm, INTERCEPT_CR0_WRITE);
+		return;
+	}
+
 	if (gcr0 == *hcr0) {
 		clr_cr_intercept(svm, INTERCEPT_CR0_READ);
 		clr_cr_intercept(svm, INTERCEPT_CR0_WRITE);
@@ -1852,7 +1866,7 @@ static int ud_interception(struct vcpu_svm *svm)
 void svm_set_haxm_excbmp(struct kvm_vcpu *vcpu, u32 bmp)
 {
 	struct vcpu_svm *svm = to_svm(vcpu);
-	u32 old_bmp = vcpu->arch.haxm_excbmp;
+//	u32 old_bmp = vcpu->arch.haxm_excbmp;
 	int vec;
 
 	vcpu->arch.haxm_excbmp = bmp;
@@ -1864,7 +1878,7 @@ void svm_set_haxm_excbmp(struct kvm_vcpu *vcpu, u32 bmp)
 
 		if (bmp & (1U << vec)) {
 			set_exception_intercept(svm, vec);
-		} else if (old_bmp & (1U << vec)) {
+		} else /*if (old_bmp & (1U << vec))*/ {
 			clr_exception_intercept(svm, vec);
 		}
 	}
@@ -3969,6 +3983,7 @@ static int handle_exit(struct kvm_vcpu *vcpu)
 	}
 
 	return svm_exit_handlers[exit_code](svm);
+
 }
 
 static void reload_tss(struct kvm_vcpu *vcpu)
@@ -4417,6 +4432,10 @@ static void svm_vcpu_run(struct kvm_vcpu *vcpu)
 	svm->vmcb->control.tlb_ctl = TLB_CONTROL_DO_NOTHING;
 
 	if (npt_enabled) {
+		vcpu->arch.efer = svm->vmcb->save.efer;
+		vcpu->arch.cr0 = svm->vmcb->save.cr0;
+		vcpu->arch.cr3 = svm->vmcb->save.cr3;
+		vcpu->arch.cr4 = svm->vmcb->save.cr4;
 		vcpu->arch.regs_avail &= ~(1 << VCPU_EXREG_PDPTR);
 		vcpu->arch.regs_dirty &= ~(1 << VCPU_EXREG_PDPTR);
 	}
