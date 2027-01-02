@@ -1863,10 +1863,20 @@ static int ud_interception(struct vcpu_svm *svm)
 	return 1;
 }
 
+/*
+ * Exception intercepts that KVM sets in init_vmcb for its own use.
+ * #AC and #DB must stay intercepted so a guest cannot hang the host
+ * with an endless exception loop (CVE-2015-5307, CVE-2015-8104);
+ * #UD is needed for KVM's instruction emulation.  The HAXM bitmap may
+ * add intercepts on top of these but must never remove them.
+ */
+#define SVM_KVM_OWNED_EXCEPTIONS	((1U << AC_VECTOR) | (1U << DB_VECTOR) | \
+					 (1U << UD_VECTOR))
+
 void svm_set_haxm_excbmp(struct kvm_vcpu *vcpu, u32 bmp)
 {
 	struct vcpu_svm *svm = to_svm(vcpu);
-//	u32 old_bmp = vcpu->arch.haxm_excbmp;
+	u32 old_bmp = vcpu->arch.haxm_excbmp;
 	int vec;
 
 	vcpu->arch.haxm_excbmp = bmp;
@@ -1878,7 +1888,8 @@ void svm_set_haxm_excbmp(struct kvm_vcpu *vcpu, u32 bmp)
 
 		if (bmp & (1U << vec)) {
 			set_exception_intercept(svm, vec);
-		} else /*if (old_bmp & (1U << vec))*/ {
+		} else if ((old_bmp & (1U << vec)) &&
+			   !(SVM_KVM_OWNED_EXCEPTIONS & (1U << vec))) {
 			clr_exception_intercept(svm, vec);
 		}
 	}
