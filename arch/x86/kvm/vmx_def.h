@@ -421,6 +421,20 @@ struct vcpu_vmx {
 	 */
 	u64 msr_ia32_feature_control;
 	u64 msr_ia32_feature_control_valid_bits;
+
+	/*
+	 * VM-exit fields read in vmx_vcpu_run() while VMX is still held.
+	 * Outside that window every single VMREAD/VMWRITE costs a full
+	 * VMXON/VMPTRLD/VMCLEAR/VMXOFF round (vmx_acquire/vmx_release).
+	 * Valid while exit_cache_vmcs == loaded_vmcs; see vmx_exit_cached().
+	 */
+	struct loaded_vmcs *exit_cache_vmcs;
+	size_t exit_qual;
+	u32 exit_intr_info_raw;
+	u32 exit_intr_error;
+	u32 exit_insn_len;
+	u32 exit_intr_state;
+	bool exit_intr_state_valid;
 };
 
 enum segment_cache_field {

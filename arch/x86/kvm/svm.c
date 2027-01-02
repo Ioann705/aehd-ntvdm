@@ -1863,10 +1863,20 @@ static int ud_interception(struct vcpu_svm *svm)
 	return 1;
 }
 
+/*
+ * Exception intercepts that KVM sets in init_vmcb for its own use.
+ * #AC and #DB must stay intercepted so a guest cannot hang the host
+ * with an endless exception loop (CVE-2015-5307, CVE-2015-8104);
+ * #UD is needed for KVM's instruction emulation.  The HAXM bitmap may
+ * add intercepts on top of these but must never remove them.
+ */
+#define SVM_KVM_OWNED_EXCEPTIONS	((1U << AC_VECTOR) | (1U << DB_VECTOR) | \
+					 (1U << UD_VECTOR))
+
 void svm_set_haxm_excbmp(struct kvm_vcpu *vcpu, u32 bmp)
 {
 	struct vcpu_svm *svm = to_svm(vcpu);
-//	u32 old_bmp = vcpu->arch.haxm_excbmp;
+	u32 old_bmp = vcpu->arch.haxm_excbmp;
 	int vec;
 
 	vcpu->arch.haxm_excbmp = bmp;
@@ -1878,7 +1888,8 @@ void svm_set_haxm_excbmp(struct kvm_vcpu *vcpu, u32 bmp)
 
 		if (bmp & (1U << vec)) {
 			set_exception_intercept(svm, vec);
-		} else /*if (old_bmp & (1U << vec))*/ {
+		} else if ((old_bmp & (1U << vec)) &&
+			   !(SVM_KVM_OWNED_EXCEPTIONS & (1U << vec))) {
 			clr_exception_intercept(svm, vec);
 		}
 	}
@@ -3920,6 +3931,11 @@ static int handle_exit(struct kvm_vcpu *vcpu)
 
 	u32 exit_code = svm->vmcb->control.exit_code;
 
+	if (unlikely(svm->native_cr_mmu_reset)) {
+		svm->native_cr_mmu_reset = false;
+		kvm_mmu_reset_context(vcpu);
+	}
+
 	/* В начале функции handle_exit(struct kvm_vcpu *vcpu) в svm.c: */
 	if (exit_code >= SVM_EXIT_EXCP_BASE && exit_code < SVM_EXIT_EXCP_BASE + 32) {
 		u32 vec = exit_code - SVM_EXIT_EXCP_BASE;
@@ -3930,11 +3946,6 @@ static int handle_exit(struct kvm_vcpu *vcpu)
 			return 0;
 		}
 	}
-
-	if (!is_cr_intercept(svm, INTERCEPT_CR0_WRITE))
-		vcpu->arch.cr0 = svm->vmcb->save.cr0;
-	if (npt_enabled)
-		vcpu->arch.cr3 = svm->vmcb->save.cr3;
 
 	if (unlikely(svm->nested.exit_required)) {
 		nested_svm_vmexit(svm);
@@ -4349,6 +4360,53 @@ static void svm_save_guest_fpu(struct kvm_vcpu *vcpu)
 		wrmsrl(MSR_EFER, efer);
 }
 
+/*
+ * Under NPT the guest writes CR0, CR3 and CR4 without an intercept
+ * (see init_vmcb and update_cr0_intercept), so after VMRUN the VMCB
+ * holds the current values.  Copy them back into vcpu->arch.
+ *
+ * EFER is not copied: the guest cannot write it natively (MSR
+ * intercept), only LMA follows CR0.PG in hardware.  The VMCB value
+ * also carries EFER_SVME, which KVM forces on; in vcpu->arch.efer it
+ * would let a guest VMRUN pass nested_svm_check_permissions().
+ *
+ * A change that affects how KVM walks guest page tables (what
+ * kvm_set_cr0/kvm_set_cr4 reset the MMU for) needs
+ * kvm_mmu_reset_context(), which is deferred to handle_exit because
+ * interrupts are still disabled here.
+ */
+static void svm_sync_native_crs(struct vcpu_svm *svm)
+{
+	struct kvm_vcpu *vcpu = &svm->vcpu;
+	struct vmcb_save_area *save = &svm->vmcb->save;
+	size_t changed;
+
+	vcpu->arch.cr3 = save->cr3;
+
+	if (!is_cr_intercept(svm, INTERCEPT_CR0_WRITE)) {
+		changed = save->cr0 ^ vcpu->arch.cr0;
+		if (changed) {
+			vcpu->arch.cr0 = save->cr0;
+			if (changed & X86_CR0_PG)
+				vcpu->arch.efer = (vcpu->arch.efer & ~EFER_LMA) |
+						  (save->efer & EFER_LMA);
+			if (changed & (X86_CR0_PG | X86_CR0_WP))
+				svm->native_cr_mmu_reset = true;
+		}
+	}
+
+	if (!is_cr_intercept(svm, INTERCEPT_CR4_WRITE)) {
+		changed = save->cr4 ^ vcpu->arch.cr4;
+		if (changed) {
+			vcpu->arch.cr4 = save->cr4;
+			if (changed & (X86_CR4_PGE | X86_CR4_PSE | X86_CR4_PAE |
+				       X86_CR4_SMEP | X86_CR4_SMAP | X86_CR4_PKE |
+				       X86_CR4_PCIDE))
+				svm->native_cr_mmu_reset = true;
+		}
+	}
+}
+
 static void svm_vcpu_run(struct kvm_vcpu *vcpu)
 {
 	struct vcpu_svm *svm = to_svm(vcpu);
@@ -4432,10 +4490,7 @@ static void svm_vcpu_run(struct kvm_vcpu *vcpu)
 	svm->vmcb->control.tlb_ctl = TLB_CONTROL_DO_NOTHING;
 
 	if (npt_enabled) {
-		vcpu->arch.efer = svm->vmcb->save.efer;
-		vcpu->arch.cr0 = svm->vmcb->save.cr0;
-		vcpu->arch.cr3 = svm->vmcb->save.cr3;
-		vcpu->arch.cr4 = svm->vmcb->save.cr4;
+		svm_sync_native_crs(svm);
 		vcpu->arch.regs_avail &= ~(1 << VCPU_EXREG_PDPTR);
 		vcpu->arch.regs_dirty &= ~(1 << VCPU_EXREG_PDPTR);
 	}

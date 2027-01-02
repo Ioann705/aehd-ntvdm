@@ -898,6 +898,9 @@ static __always_inline void __vmcs_writel(struct kvm_vcpu* vcpu, size_t field, s
 {
 	u8 error;
 
+	if (field == GUEST_INTERRUPTIBILITY_INFO)
+		to_vmx(vcpu)->exit_intr_state_valid = false;
+
 	vmx_acquire(vcpu);
 	error = __vmx_vmwrite(field, value);
 	if (unlikely(error)) {
@@ -939,6 +942,61 @@ static __always_inline void vmcs_clear_bits(struct kvm_vcpu* vcpu, size_t field,
 static __always_inline void vmcs_set_bits(struct kvm_vcpu* vcpu, size_t field, u32 mask)
 {
 	__vmcs_writel(vcpu, field, __vmcs_readl(vcpu, field) | mask);
+}
+
+/*
+ * Exit fields cached by vmx_vcpu_run() (see struct vcpu_vmx).  The cache
+ * belongs to the VMCS that took the exit; after a switch between vmcs01
+ * and vmcs02 these fall back to reading the VMCS.
+ */
+static __always_inline bool vmx_exit_cached(struct vcpu_vmx *vmx)
+{
+	return vmx->exit_cache_vmcs == vmx->loaded_vmcs;
+}
+
+static size_t vmx_exit_qual(struct kvm_vcpu *vcpu)
+{
+	struct vcpu_vmx *vmx = to_vmx(vcpu);
+
+	if (vmx_exit_cached(vmx))
+		return vmx->exit_qual;
+	return vmcs_readl(vcpu, EXIT_QUALIFICATION);
+}
+
+static u32 vmx_exit_intr_info(struct kvm_vcpu *vcpu)
+{
+	struct vcpu_vmx *vmx = to_vmx(vcpu);
+
+	if (vmx_exit_cached(vmx))
+		return vmx->exit_intr_info_raw;
+	return vmcs_read32(vcpu, VM_EXIT_INTR_INFO);
+}
+
+static u32 vmx_exit_intr_error(struct kvm_vcpu *vcpu)
+{
+	struct vcpu_vmx *vmx = to_vmx(vcpu);
+
+	if (vmx_exit_cached(vmx))
+		return vmx->exit_intr_error;
+	return vmcs_read32(vcpu, VM_EXIT_INTR_ERROR_CODE);
+}
+
+static u32 vmx_exit_insn_len(struct kvm_vcpu *vcpu)
+{
+	struct vcpu_vmx *vmx = to_vmx(vcpu);
+
+	if (vmx_exit_cached(vmx))
+		return vmx->exit_insn_len;
+	return vmcs_read32(vcpu, VM_EXIT_INSTRUCTION_LEN);
+}
+
+static u32 vmx_guest_intr_state(struct kvm_vcpu *vcpu)
+{
+	struct vcpu_vmx *vmx = to_vmx(vcpu);
+
+	if (vmx_exit_cached(vmx) && vmx->exit_intr_state_valid)
+		return vmx->exit_intr_state;
+	return vmcs_read32(vcpu, GUEST_INTERRUPTIBILITY_INFO);
 }
 
 static inline void vm_entry_controls_reset_shadow(struct vcpu_vmx *vmx)
@@ -1451,7 +1509,7 @@ static void vmx_set_rflags(struct kvm_vcpu *vcpu, size_t rflags)
 
 static u32 vmx_get_interrupt_shadow(struct kvm_vcpu *vcpu)
 {
-	u32 interruptibility = vmcs_read32(vcpu, GUEST_INTERRUPTIBILITY_INFO);
+	u32 interruptibility = vmx_guest_intr_state(vcpu);
 	int ret = 0;
 
 	if (interruptibility & GUEST_INTR_STATE_STI)
@@ -1464,7 +1522,7 @@ static u32 vmx_get_interrupt_shadow(struct kvm_vcpu *vcpu)
 
 static void vmx_set_interrupt_shadow(struct kvm_vcpu *vcpu, int mask)
 {
-	u32 interruptibility_old = vmcs_read32(vcpu, GUEST_INTERRUPTIBILITY_INFO);
+	u32 interruptibility_old = vmx_guest_intr_state(vcpu);
 	u32 interruptibility = interruptibility_old;
 
 	interruptibility &= ~(GUEST_INTR_STATE_STI | GUEST_INTR_STATE_MOV_SS);
@@ -1483,7 +1541,7 @@ static void skip_emulated_instruction(struct kvm_vcpu *vcpu)
 	size_t rip;
 
 	rip = kvm_rip_read(vcpu);
-	rip += vmcs_read32(vcpu, VM_EXIT_INSTRUCTION_LEN);
+	rip += vmx_exit_insn_len(vcpu);
 	kvm_rip_write(vcpu, rip);
 
 	/* skipping an emulated instruction also counts */
@@ -1502,8 +1560,8 @@ static int nested_vmx_check_exception(struct kvm_vcpu *vcpu, unsigned nr)
 		return 0;
 
 	nested_vmx_vmexit(vcpu, to_vmx(vcpu)->exit_reason,
-			  vmcs_read32(vcpu, VM_EXIT_INTR_INFO),
-			  vmcs_readl(vcpu, EXIT_QUALIFICATION));
+			  vmx_exit_intr_info(vcpu),
+			  vmx_exit_qual(vcpu));
 	return 1;
 }
 
@@ -4024,7 +4082,7 @@ static void enable_nmi_window(struct kvm_vcpu *vcpu)
 	u32 cpu_based_vm_exec_control;
 
 	if (!cpu_has_virtual_nmis() ||
-	    vmcs_read32(vcpu, GUEST_INTERRUPTIBILITY_INFO) & GUEST_INTR_STATE_STI) {
+	    vmx_guest_intr_state(vcpu) & GUEST_INTR_STATE_STI) {
 		enable_irq_window(vcpu);
 		return;
 	}
@@ -4099,7 +4157,7 @@ static bool vmx_get_nmi_mask(struct kvm_vcpu *vcpu)
 		return to_vmx(vcpu)->soft_vnmi_blocked;
 	if (to_vmx(vcpu)->nmi_known_unmasked)
 		return false;
-	return vmcs_read32(vcpu, GUEST_INTERRUPTIBILITY_INFO)	& GUEST_INTR_STATE_NMI;
+	return vmx_guest_intr_state(vcpu)	& GUEST_INTR_STATE_NMI;
 }
 
 static void vmx_set_nmi_mask(struct kvm_vcpu *vcpu, bool masked)
@@ -4130,7 +4188,7 @@ static int vmx_nmi_allowed(struct kvm_vcpu *vcpu)
 	if (!cpu_has_virtual_nmis() && to_vmx(vcpu)->soft_vnmi_blocked)
 		return 0;
 
-	return	!(vmcs_read32(vcpu, GUEST_INTERRUPTIBILITY_INFO) &
+	return	!(vmx_guest_intr_state(vcpu) &
 		  (GUEST_INTR_STATE_MOV_SS | GUEST_INTR_STATE_STI
 		   | GUEST_INTR_STATE_NMI));
 }
@@ -4138,8 +4196,8 @@ static int vmx_nmi_allowed(struct kvm_vcpu *vcpu)
 static int vmx_interrupt_allowed(struct kvm_vcpu *vcpu)
 {
 	return (!to_vmx(vcpu)->nested.nested_run_pending &&
-		vmcs_readl(vcpu, GUEST_RFLAGS) & X86_EFLAGS_IF) &&
-		!(vmcs_read32(vcpu, GUEST_INTERRUPTIBILITY_INFO) &
+		vmx_get_rflags(vcpu) & X86_EFLAGS_IF) &&
+		!(vmx_guest_intr_state(vcpu) &
 			(GUEST_INTR_STATE_STI | GUEST_INTR_STATE_MOV_SS));
 }
 
@@ -4164,7 +4222,7 @@ static bool rmode_exception(struct kvm_vcpu *vcpu, int vec)
 		 * from user space while in guest debugging mode.
 		 */
 		to_vmx(vcpu)->vcpu.arch.event_exit_inst_len =
-			vmcs_read32(vcpu, VM_EXIT_INSTRUCTION_LEN);
+			vmx_exit_insn_len(vcpu);
 		if (vcpu->guest_debug & AEHD_GUESTDBG_USE_SW_BP)
 			return false;
 		/* fall through */
@@ -4276,7 +4334,7 @@ static int handle_exception(struct kvm_vcpu *vcpu)
 
 	error_code = 0;
 	if (intr_info & INTR_INFO_DELIVER_CODE_MASK)
-		error_code = vmcs_read32(vcpu, VM_EXIT_INTR_ERROR_CODE);
+		error_code = vmx_exit_intr_error(vcpu);
 
 	/*
 	 * The #PF with PFEC.RSVD = 1 indicates the guest is accessing
@@ -4295,7 +4353,7 @@ static int handle_exception(struct kvm_vcpu *vcpu)
 	}
 
 	if (is_page_fault(intr_info)) {
-		cr2 = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+		cr2 = vmx_exit_qual(vcpu);
 
 		if (vcpu->arch.haxm_excbmp & (1U << PF_VECTOR)) {
 			vcpu->arch.cr2 = cr2;
@@ -4323,7 +4381,7 @@ static int handle_exception(struct kvm_vcpu *vcpu)
 		kvm_queue_exception_e(vcpu, AC_VECTOR, error_code);
 		return 1;
 	case DB_VECTOR:
-		dr6 = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+		dr6 = vmx_exit_qual(vcpu);
 		if (!(vcpu->guest_debug &
 		      (AEHD_GUESTDBG_SINGLESTEP | AEHD_GUESTDBG_USE_HW_BP))) {
 			vcpu->arch.dr6 &= ~15;
@@ -4344,7 +4402,7 @@ static int handle_exception(struct kvm_vcpu *vcpu)
 		 * #DB as well causes no harm, it is not used in that case.
 		 */
 		vmx->vcpu.arch.event_exit_inst_len =
-			vmcs_read32(vcpu, VM_EXIT_INSTRUCTION_LEN);
+			vmx_exit_insn_len(vcpu);
 		kvm_run->exit_reason = AEHD_EXIT_DEBUG;
 		rip = kvm_rip_read(vcpu);
 		kvm_run->debug.arch.pc = vmcs_readl(vcpu, GUEST_CS_BASE) + rip;
@@ -4382,7 +4440,7 @@ static int handle_io(struct kvm_vcpu *vcpu)
 	int size, in, string;
 	unsigned port;
 
-	exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	exit_qualification = vmx_exit_qual(vcpu);
 	string = (exit_qualification & 16) != 0;
 	in = (exit_qualification & 8) != 0;
 
@@ -4468,7 +4526,7 @@ static int handle_cr(struct kvm_vcpu *vcpu)
 	int reg;
 	int err;
 
-	exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	exit_qualification = vmx_exit_qual(vcpu);
 	cr = exit_qualification & 15;
 	reg = (exit_qualification >> 8) & 15;
 	switch ((exit_qualification >> 4) & 3) {
@@ -4539,7 +4597,7 @@ static int handle_dr(struct kvm_vcpu *vcpu)
 	size_t exit_qualification;
 	int dr, dr7, reg;
 
-	exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	exit_qualification = vmx_exit_qual(vcpu);
 	dr = exit_qualification & DEBUG_REG_ACCESS_NUM;
 
 	/* First, if DR does not exist, trigger UD */
@@ -4703,7 +4761,7 @@ static int handle_invd(struct kvm_vcpu *vcpu)
 
 static int handle_invlpg(struct kvm_vcpu *vcpu)
 {
-	size_t exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	size_t exit_qualification = vmx_exit_qual(vcpu);
 
 	kvm_mmu_invlpg(vcpu, exit_qualification);
 	skip_emulated_instruction(vcpu);
@@ -4755,7 +4813,7 @@ static int handle_xrstors(struct kvm_vcpu *vcpu)
 static int handle_apic_access(struct kvm_vcpu *vcpu)
 {
 	if (likely(fasteoi)) {
-		size_t exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+		size_t exit_qualification = vmx_exit_qual(vcpu);
 		int access_type, offset;
 
 		access_type = exit_qualification & APIC_ACCESS_TYPE;
@@ -4777,7 +4835,7 @@ static int handle_apic_access(struct kvm_vcpu *vcpu)
 
 static int handle_apic_eoi_induced(struct kvm_vcpu *vcpu)
 {
-	size_t exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	size_t exit_qualification = vmx_exit_qual(vcpu);
 	int vector = exit_qualification & 0xff;
 
 	/* EOI-induced VM exit is trap-like and thus no need to adjust IP */
@@ -4787,7 +4845,7 @@ static int handle_apic_eoi_induced(struct kvm_vcpu *vcpu)
 
 static int handle_apic_write(struct kvm_vcpu *vcpu)
 {
-	size_t exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	size_t exit_qualification = vmx_exit_qual(vcpu);
 	u32 offset = exit_qualification & 0xfff;
 
 	/* APIC-write VM exit is trap-like and thus no need to adjust IP */
@@ -4808,7 +4866,7 @@ static int handle_task_switch(struct kvm_vcpu *vcpu)
 	idt_index = (vmx->idt_vectoring_info & VECTORING_INFO_VECTOR_MASK);
 	type = (vmx->idt_vectoring_info & VECTORING_INFO_TYPE_MASK);
 
-	exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	exit_qualification = vmx_exit_qual(vcpu);
 
 	reason = (u32)exit_qualification >> 30;
 	if (reason == TASK_SWITCH_GATE && idt_v) {
@@ -4867,7 +4925,7 @@ static int handle_ept_violation(struct kvm_vcpu *vcpu)
 	u32 error_code;
 	int gla_validity;
 
-	exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	exit_qualification = vmx_exit_qual(vcpu);
 
 	gla_validity = (exit_qualification >> 7) & 0x3;
 	if (gla_validity == 0x2) {
@@ -5503,7 +5561,7 @@ static int nested_vmx_check_vmptr(struct kvm_vcpu *vcpu, int exit_reason,
 	struct vcpu_vmx *vmx = to_vmx(vcpu);
 	int maxphyaddr = cpuid_maxphyaddr(vcpu);
 
-	if (get_vmx_mem_address(vcpu, vmcs_readl(vcpu, EXIT_QUALIFICATION),
+	if (get_vmx_mem_address(vcpu, vmx_exit_qual(vcpu),
 			vmcs_read32(vcpu, VMX_INSTRUCTION_INFO), false, &gva))
 		return 1;
 
@@ -6031,7 +6089,7 @@ static int handle_vmread(struct kvm_vcpu *vcpu)
 {
 	size_t field;
 	u64 field_value;
-	size_t exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	size_t exit_qualification = vmx_exit_qual(vcpu);
 	u32 vmx_instruction_info = vmcs_read32(vcpu, VMX_INSTRUCTION_INFO);
 	gva_t gva = 0;
 
@@ -6074,7 +6132,7 @@ static int handle_vmwrite(struct kvm_vcpu *vcpu)
 {
 	size_t field;
 	gva_t gva;
-	size_t exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	size_t exit_qualification = vmx_exit_qual(vcpu);
 	u32 vmx_instruction_info = vmcs_read32(vcpu, VMX_INSTRUCTION_INFO);
 	/* The value to write might be 32 or 64 bits, depending on L1's long
 	 * mode, and eventually we need to write that into a field of several
@@ -6182,7 +6240,7 @@ static int handle_vmptrld(struct kvm_vcpu *vcpu)
 /* Emulate the VMPTRST instruction */
 static int handle_vmptrst(struct kvm_vcpu *vcpu)
 {
-	size_t exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	size_t exit_qualification = vmx_exit_qual(vcpu);
 	u32 vmx_instruction_info = vmcs_read32(vcpu, VMX_INSTRUCTION_INFO);
 	gva_t vmcs_gva;
 	struct x86_exception e;
@@ -6247,7 +6305,7 @@ static int handle_invept(struct kvm_vcpu *vcpu)
 	/* According to the Intel VMX instruction reference, the memory
 	 * operand is read even if it isn't needed (e.g., for type==global)
 	 */
-	if (get_vmx_mem_address(vcpu, vmcs_readl(vcpu, EXIT_QUALIFICATION),
+	if (get_vmx_mem_address(vcpu, vmx_exit_qual(vcpu),
 			vmx_instruction_info, false, &gva))
 		return 1;
 	if (kvm_read_guest_virt(&vcpu->arch.emulate_ctxt, gva, &operand,
@@ -6310,7 +6368,7 @@ static int handle_invvpid(struct kvm_vcpu *vcpu)
 	/* according to the intel vmx instruction reference, the memory
 	 * operand is read even if it isn't needed (e.g., for type==global)
 	 */
-	if (get_vmx_mem_address(vcpu, vmcs_readl(vcpu, EXIT_QUALIFICATION),
+	if (get_vmx_mem_address(vcpu, vmx_exit_qual(vcpu),
 			vmx_instruction_info, false, &gva))
 		return 1;
 	if (kvm_read_guest_virt(&vcpu->arch.emulate_ctxt, gva, &vpid,
@@ -6343,7 +6401,7 @@ static int handle_pml_full(struct kvm_vcpu *vcpu)
 {
 	size_t exit_qualification;
 
-	exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	exit_qualification = vmx_exit_qual(vcpu);
 
 	/*
 	 * PML buffer FULL happened while executing iret from NMI,
@@ -6427,7 +6485,7 @@ static bool nested_vmx_exit_handled_io(struct kvm_vcpu *vcpu,
 	if (!nested_cpu_has(vmcs12, CPU_BASED_USE_IO_BITMAPS))
 		return nested_cpu_has(vmcs12, CPU_BASED_UNCOND_IO_EXITING);
 
-	exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	exit_qualification = vmx_exit_qual(vcpu);
 
 	port = exit_qualification >> 16;
 	size = (exit_qualification & 7) + 1;
@@ -6504,7 +6562,7 @@ static bool nested_vmx_exit_handled_msr(struct kvm_vcpu *vcpu,
 static bool nested_vmx_exit_handled_cr(struct kvm_vcpu *vcpu,
 	struct vmcs12 *vmcs12)
 {
-	size_t exit_qualification = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	size_t exit_qualification = vmx_exit_qual(vcpu);
 	int cr = exit_qualification & 15;
 	int reg = (exit_qualification >> 8) & 15;
 	size_t val = kvm_register_readl(vcpu, reg);
@@ -6584,7 +6642,7 @@ static bool nested_vmx_exit_handled_cr(struct kvm_vcpu *vcpu,
  */
 static bool nested_vmx_exit_handled(struct kvm_vcpu *vcpu)
 {
-	u32 intr_info = vmcs_read32(vcpu, VM_EXIT_INTR_INFO);
+	u32 intr_info = vmx_exit_intr_info(vcpu);
 	struct vcpu_vmx *vmx = to_vmx(vcpu);
 	struct vmcs12 *vmcs12 = get_vmcs12(vcpu);
 	u32 exit_reason = vmx->exit_reason;
@@ -6715,8 +6773,8 @@ static bool nested_vmx_exit_handled(struct kvm_vcpu *vcpu)
 
 static void vmx_get_exit_info(struct kvm_vcpu *vcpu, u64 *info1, u64 *info2)
 {
-	*info1 = vmcs_readl(vcpu, EXIT_QUALIFICATION);
-	*info2 = vmcs_read32(vcpu, VM_EXIT_INTR_INFO);
+	*info1 = vmx_exit_qual(vcpu);
+	*info2 = vmx_exit_intr_info(vcpu);
 }
 
 static void vmx_destroy_pml_buffer(struct vcpu_vmx *vmx)
@@ -6954,8 +7012,8 @@ static int vmx_handle_exit(struct kvm_vcpu *vcpu)
 
 	if (is_guest_mode(vcpu) && nested_vmx_exit_handled(vcpu)) {
 		nested_vmx_vmexit(vcpu, exit_reason,
-				  vmcs_read32(vcpu, VM_EXIT_INTR_INFO),
-				  vmcs_readl(vcpu, EXIT_QUALIFICATION));
+				  vmx_exit_intr_info(vcpu),
+				  vmx_exit_qual(vcpu));
 		return 1;
 	}
 
@@ -7175,7 +7233,7 @@ static void vmx_complete_atomic_exit(struct vcpu_vmx *vmx)
 	      || vmx->exit_reason == EXIT_REASON_EXCEPTION_NMI))
 		return;
 
-	vmx->exit_intr_info = vmcs_read32(&vmx->vcpu, VM_EXIT_INTR_INFO);
+	vmx->exit_intr_info = vmx_exit_intr_info(&vmx->vcpu);
 	exit_intr_info = vmx->exit_intr_info;
 
 	/* Handle machine checks before interrupts are enabled */
@@ -7194,7 +7252,7 @@ static void vmx_complete_atomic_exit(struct vcpu_vmx *vmx)
 
 static void vmx_handle_external_intr(struct kvm_vcpu *vcpu)
 {
-	u32 exit_intr_info = vmcs_read32(vcpu, VM_EXIT_INTR_INFO);
+	u32 exit_intr_info = vmx_exit_intr_info(vcpu);
 
 	/*
 	 * If external interrupt exists, IF bit is set in rflags/eflags on the
@@ -7247,7 +7305,7 @@ static void vmx_recover_nmi_blocking(struct vcpu_vmx *vmx)
 		 * Can't use vmx->exit_intr_info since we're not sure what
 		 * the exit reason is.
 		 */
-		exit_intr_info = vmcs_read32(&vmx->vcpu, VM_EXIT_INTR_INFO);
+		exit_intr_info = vmx_exit_intr_info(&vmx->vcpu);
 		unblock_nmi = (exit_intr_info & INTR_INFO_UNBLOCK_NMI) != 0;
 		vector = exit_intr_info & INTR_INFO_VECTOR_MASK;
 		/*
@@ -7266,7 +7324,7 @@ static void vmx_recover_nmi_blocking(struct vcpu_vmx *vmx)
 				      GUEST_INTR_STATE_NMI);
 		else
 			vmx->nmi_known_unmasked =
-				!(vmcs_read32(&vmx->vcpu, GUEST_INTERRUPTIBILITY_INFO)
+				!(vmx_guest_intr_state(&vmx->vcpu)
 				  & GUEST_INTR_STATE_NMI);
 	} else if (unlikely(vmx->soft_vnmi_blocked))
 		vmx->vnmi_blocked_time +=
@@ -7394,6 +7452,8 @@ static void __declspec(noinline) vmx_vcpu_run(struct kvm_vcpu *vcpu)
 	if (unlikely(!cpu_has_virtual_nmis() && vmx->soft_vnmi_blocked))
 		vmx->entry_time = ktime_get();
 
+	vmx->exit_cache_vmcs = NULL;
+
 	/* Don't enter VMX if guest state is invalid, let the exit handler
 	   start emulation until we arrive back to a valid state */
 	if (vmx->emulation_required)
@@ -7497,6 +7557,22 @@ static void __declspec(noinline) vmx_vcpu_run(struct kvm_vcpu *vcpu)
 	vmx->idt_vectoring_info = vmcs_read32(vcpu, IDT_VECTORING_INFO_FIELD);
 
 	vmx->exit_reason = vmcs_read32(vcpu, VM_EXIT_REASON);
+
+	/*
+	 * Fetch what exit handling and the return to user mode read anyway
+	 * while VMX is still held: each of these VMREADs is cheap here and
+	 * a full VMXON/VMXOFF round later.
+	 */
+	vmx->exit_qual = vmcs_readl(vcpu, EXIT_QUALIFICATION);
+	vmx->exit_intr_info_raw = vmcs_read32(vcpu, VM_EXIT_INTR_INFO);
+	vmx->exit_intr_error = vmcs_read32(vcpu, VM_EXIT_INTR_ERROR_CODE);
+	vmx->exit_insn_len = vmcs_read32(vcpu, VM_EXIT_INSTRUCTION_LEN);
+	vmx->exit_intr_state = vmcs_read32(vcpu, GUEST_INTERRUPTIBILITY_INFO);
+	vmx->exit_intr_state_valid = true;
+	vmx->exit_cache_vmcs = vmx->loaded_vmcs;
+	kvm_register_read(vcpu, VCPU_REGS_RIP);
+	kvm_register_read(vcpu, VCPU_REGS_RSP);
+	vmx_get_rflags(vcpu);
 
 	vmx_load_host_state(vcpu);
 
@@ -7833,8 +7909,8 @@ static void vmx_inject_page_fault_nested(struct kvm_vcpu *vcpu,
 
 	if (nested_vmx_is_page_fault_vmexit(vmcs12, fault->error_code))
 		nested_vmx_vmexit(vcpu, to_vmx(vcpu)->exit_reason,
-				  vmcs_read32(vcpu, VM_EXIT_INTR_INFO),
-				  vmcs_readl(vcpu, EXIT_QUALIFICATION));
+				  vmx_exit_intr_info(vcpu),
+				  vmx_exit_qual(vcpu));
 	else
 		kvm_inject_page_fault(vcpu, fault);
 }
@@ -8838,7 +8914,7 @@ static void prepare_vmcs12(struct kvm_vcpu *vcpu, struct vmcs12 *vmcs12,
 	vmcs12->guest_idtr_base = vmcs_readl(vcpu, GUEST_IDTR_BASE);
 
 	vmcs12->guest_interruptibility_info =
-		vmcs_read32(vcpu, GUEST_INTERRUPTIBILITY_INFO);
+		vmx_guest_intr_state(vcpu);
 	vmcs12->guest_pending_dbg_exceptions =
 		vmcs_readl(vcpu, GUEST_PENDING_DBG_EXCEPTIONS);
 	if (vcpu->arch.mp_state == AEHD_MP_STATE_HALTED)
@@ -8901,9 +8977,9 @@ static void prepare_vmcs12(struct kvm_vcpu *vcpu, struct vmcs12 *vmcs12,
 	     (INTR_INFO_VALID_MASK | INTR_INFO_DELIVER_CODE_MASK)) ==
 	    (INTR_INFO_VALID_MASK | INTR_INFO_DELIVER_CODE_MASK))
 		vmcs12->vm_exit_intr_error_code =
-			vmcs_read32(vcpu, VM_EXIT_INTR_ERROR_CODE);
+			vmx_exit_intr_error(vcpu);
 	vmcs12->idt_vectoring_info_field = 0;
-	vmcs12->vm_exit_instruction_len = vmcs_read32(vcpu, VM_EXIT_INSTRUCTION_LEN);
+	vmcs12->vm_exit_instruction_len = vmx_exit_insn_len(vcpu);
 	vmcs12->vmx_instruction_info = vmcs_read32(vcpu, VMX_INSTRUCTION_INFO);
 
 	if (!(vmcs12->vm_exit_reason & VMX_EXIT_REASONS_FAILED_VMENTRY)) {

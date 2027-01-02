@@ -174,4 +174,7 @@ struct vcpu_svm {
 	struct page *avic_backing_page;
 	u64 *avic_physical_id_cache;
 	bool avic_is_running;
+
+	/* native CR0/CR4 write changed paging, reset MMU in handle_exit */
+	bool native_cr_mmu_reset;
 };
